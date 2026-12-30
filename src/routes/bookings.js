@@ -1,4 +1,7 @@
 const express    = require('express');
+// Flutterwave currency per country and CAD→currency rates (shared by checkout and verification).
+const COUNTRY_CURRENCY_MAP = { SN:'XOF', CI:'XOF', GH:'GHS', NG:'NGN', CM:'XAF', KE:'KES', RW:'RWF', MA:'MAD' };
+const RATES = { XOF:447, GHS:11.2, NGN:1148, XAF:447, KES:97, RWF:1040, MAD:7.4, USD:0.74 };
 const router     = express.Router();
 const supabase   = require('../lib/supabase');
 const { allowedCredit, consumeCredit } = require('../lib/credits');
@@ -613,11 +616,7 @@ router.post('/init-flutterwave', verifyAuth, async (req, res) => {
     const totalAmount = round2(Math.max(0, fareAmount + bookingFee + taxAmount - creditUsed));
 
     // Get currency for passenger's country
-    const COUNTRY_CURRENCY_MAP = {
-      SN:'XOF', CI:'XOF', GH:'GHS', NG:'NGN', CM:'XAF', KE:'KES', RW:'RWF', MA:'MAD',
-    };
     const currency = COUNTRY_CURRENCY_MAP[user?.country] || 'USD';
-    const RATES = { XOF:447, GHS:11.2, NGN:1148, XAF:447, KES:97, RWF:1040, MAD:7.4, USD:0.74 };
     const fwAmount = (totalAmount * (RATES[currency] || 1)).toFixed(2);
 
     const tx_ref = `CX-BK-${Date.now()}-${Math.random().toString(36).slice(2,7).toUpperCase()}`;
@@ -674,23 +673,31 @@ router.post('/verify-flutterwave', verifyAuth, async (req, res) => {
     const { tx_ref, booking_id } = req.body;
     if (!tx_ref || !booking_id) return res.status(400).json({ error: 'tx_ref and booking_id required' });
 
-    // Verify with Flutterwave
-    const fwRes = await fetch(
-      `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${tx_ref}`,
-      { headers: { 'Authorization': `Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}` } }
-    );
-    const fwData = await fwRes.json();
-    if (fwData.status !== 'success' || fwData.data?.status !== 'successful') {
-      await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', booking_id);
-      return res.status(400).json({ error: 'Payment not successful', fw_status: fwData.data?.status });
-    }
-
-    // Fetch booking
+    // Ownership first, and the tx_ref must be the one we issued for THIS booking (security audit 2026-12-30:
+    // a failed check used to cancel any booking id, and any successful tx_ref confirmed any booking).
     const { data: booking } = await supabase.from('bookings')
       .select('*, trip:trips!bookings_trip_id_fkey(driver_id, seats_booked, from_city, to_city, departure_at, driver:users!trips_driver_id_fkey(full_name, fcm_token, country))')
       .eq('id', booking_id).single();
     if (!booking) return res.status(404).json({ error: 'Booking not found' });
     if (booking.passenger_id !== req.userId) return res.status(403).json({ error: 'Not your booking' });
+    if (!booking.flutterwave_tx_ref || booking.flutterwave_tx_ref !== tx_ref) return res.status(400).json({ error: 'Payment reference does not match this booking' });
+    if (['confirmed', 'active', 'completed'].includes(booking.status)) return res.json({ success: true, already: true });
+
+    const fwRes = await fetch(
+      `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(tx_ref)}`,
+      { headers: { 'Authorization': `Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}` } }
+    );
+    const fwData = await fwRes.json();
+    const { data: payer } = await supabase.from('users').select('country').eq('id', req.userId).single();
+    const expCurrency = COUNTRY_CURRENCY_MAP[payer?.country] || 'USD';
+    const expAmount = Number(booking.total_amount || 0) * (RATES[expCurrency] || 1);
+    const paidOk = fwData.status === 'success' && fwData.data?.status === 'successful'
+      && fwData.data?.tx_ref === tx_ref && fwData.data?.currency === expCurrency
+      && Number(fwData.data?.amount) >= expAmount * 0.99;
+    if (!paidOk) {
+      await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', booking_id).eq('passenger_id', req.userId).neq('status', 'confirmed');
+      return res.status(400).json({ error: 'Payment not successful', fw_status: fwData.data?.status });
+    }
 
     const needsApproval = booking.approval_status === 'pending';
     const newStatus     = needsApproval ? 'pending' : 'confirmed';

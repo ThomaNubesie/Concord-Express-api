@@ -289,6 +289,19 @@ router.post('/package-charge', verifyAuth, async (req, res) => {
   }
 });
 
+// Stripe Identity says the face scan + ID matched: record it on the user and the driver profile.
+async function markIdentityVerified(userId) {
+  if (!userId) return;
+  const now = new Date().toISOString();
+  const { error: e1 } = await supabase.from('users').update({ identity_verified: true, identity_status: 'verified', identity_verified_at: now }).eq('id', userId);
+  if (e1) console.error('[identity] mark user', e1.message);
+  const { data: dp } = await supabase.from('driver_profiles').select('user_id').eq('user_id', userId).maybeSingle();
+  if (dp) {
+    const { error: e2 } = await supabase.from('driver_profiles').update({ identity_verified: true }).eq('user_id', userId);
+    if (e2) console.error('[identity] mark profile', e2.message);
+  }
+}
+
 router.post('/webhook', async (req, res) => {
   const sig = req.headers['stripe-signature'];
   let event;
@@ -298,6 +311,14 @@ router.post('/webhook', async (req, res) => {
   switch (event.type) {
     case 'payment_intent.succeeded': console.log('[Stripe] Payment succeeded:', event.data.object.id); break;
     case 'payout.paid': console.log('[Stripe] Payout paid:', event.data.object.amount / 100); break;
+    case 'identity.verification_session.verified': {
+      const vs = event.data.object;
+      // Only trust the session we stored for that user.
+      const uid = vs.metadata?.user_id;
+      const { data: u } = uid ? await supabase.from('users').select('identity_session_id').eq('id', uid).maybeSingle() : { data: null };
+      if (u?.identity_session_id === vs.id) await markIdentityVerified(uid);
+      break;
+    }
   }
   res.json({ received: true });
 });
@@ -319,9 +340,10 @@ router.post('/identity-session', verifyAuth, async (req, res) => {
         },
       },
     });
-    await supabase.from('users')
+    const { error: saveErr } = await supabase.from('users')
       .update({ identity_session_id: session.id, identity_status: 'pending' })
       .eq('id', req.userId);
+    if (saveErr) { console.error('[identity] save session', saveErr.message); return res.status(500).json({ error: 'Could not start verification' }); }
     res.json({ url: session.url, client_secret: session.client_secret, session_id: session.id });
   } catch (err) {
     console.error('[Identity] session error:', err.message);
@@ -340,6 +362,7 @@ router.get('/identity-status', verifyAuth, async (req, res) => {
       await supabase.from('users')
         .update({ identity_status: session.status }).eq('id', req.userId);
     }
+    if (session.status === 'verified') await markIdentityVerified(req.userId);
     res.json({ status: session.status, session_id: user.identity_session_id });
   } catch (err) {
     res.status(500).json({ error: err.message });

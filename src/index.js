@@ -38,7 +38,10 @@ app.use(cors({
   credentials: true,
 }));
 app.use(morgan('combined'));
-app.use(express.json({ limit: '1mb' }));
+// Stripe webhooks need the raw body for the signature check — don't JSON-parse them here (found 2026-12-30:
+// every webhook signature check was failing because the body was already parsed).
+const jsonParser = express.json({ limit: '1mb' });
+app.use((req, res, next) => (req.originalUrl.startsWith('/api/payments/webhook') || req.originalUrl.startsWith('/api/webhooks/stripe')) ? next() : jsonParser(req, res, next));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Sanitize all incoming request bodies
@@ -127,7 +130,7 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, "0.0.0.0", () => {
+const server = app.listen(PORT, "0.0.0.0", () => {
   console.log('🍁 ConcordXpress API running on port ' + PORT);
   console.log('   Environment: ' + process.env.NODE_ENV);
   console.log('   Supabase:    ' + process.env.SUPABASE_URL);

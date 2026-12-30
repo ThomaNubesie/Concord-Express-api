@@ -28,11 +28,26 @@ const COUNTRY_NAMES = {
   MA: 'Morocco', CI: "Côte d'Ivoire", CM: 'Cameroon', RW: 'Rwanda',
 };
 
-// GET /api/tax-documents/:country/:docType/:year
+// GET /api/tax-documents/link/:country/:docType/:year — signed-in user gets a 10-minute link to their OWN document
+// (opened in the browser, which can't send the auth header). Security audit 2026-12-30: ?userId= let anyone
+// download anyone's name, email, phone and earnings.
+const jwt = require('jsonwebtoken');
+const { verifyAuth } = require('../middleware/auth');
+router.get('/link/:country/:docType/:year', verifyAuth, (req, res) => {
+  const { country, docType, year } = req.params;
+  const t = jwt.sign({ uid: req.userId, purpose: 'taxdoc' }, process.env.JWT_SECRET, { expiresIn: '10m' });
+  const base = `${req.protocol === 'http' && req.get('host')?.startsWith('localhost') ? 'http' : 'https'}://${req.get('host')}`;
+  res.json({ url: `${base}/api/tax-documents/${encodeURIComponent(country)}/${encodeURIComponent(docType)}/${encodeURIComponent(year)}?t=${t}` });
+});
+
+// GET /api/tax-documents/:country/:docType/:year?t=<link token>
 router.get('/:country/:docType/:year', async (req, res) => {
   try {
     const { country, docType, year } = req.params;
-    const userId = req.query.userId;
+    let userId = null;
+    try { const c = jwt.verify(String(req.query.t || ''), process.env.JWT_SECRET); if (c.purpose === 'taxdoc') userId = c.uid; } catch {}
+    if (!userId) return res.status(401).send('This link has expired. Open it again from the app. · Ce lien a expiré. Rouvrez-le depuis l’application.');
+    if (!/^\d{4}$/.test(year)) return res.status(400).json({ error: 'Invalid year' });
 
     const validDocs = ['delivery_tax_summary', 'earnings_statement', 'trip_delivery_receipt'];
     if (!validDocs.includes(docType)) {

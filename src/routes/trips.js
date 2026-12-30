@@ -2,7 +2,7 @@ require('dotenv').config();
 const express    = require('express');
 const router     = express.Router();
 const supabase   = require('../lib/supabase');
-const { verifyAuth } = require('../middleware/auth');
+const { verifyAuth, optionalAuth } = require('../middleware/auth');
 const { Notif, sendNotification } = require('../lib/notifications');
 const { formatTimeInZone } = require('../lib/timezone');
 
@@ -64,7 +64,7 @@ router.get('/', async (req, res) => {
         pickup_stops(*),
         dropoff_stops(*),
         bookings(
-          id, status,
+          status,
           passenger:users!bookings_passenger_id_fkey(id, full_name, avatar_url)
         )
       `)
@@ -248,8 +248,9 @@ router.get('/driver/mine', verifyAuth, async (req, res) => {
   }
 });
 
-// GET /api/trips/:id
-router.get('/:id', async (req, res) => {
+// GET /api/trips/:id — public, but only the trip's driver sees booking ids and package contacts;
+// a signed-in passenger also sees their own booking in full (security audit 2026-12-30).
+router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const { data: trip, error } = await supabase
       .from('trips')
@@ -267,7 +268,16 @@ router.get('/:id', async (req, res) => {
       .eq('id', req.params.id)
       .single();
     if (error || !trip) return res.status(404).json({ error: 'Trip not found' });
-    res.json({ trip: { ...trip, availability: getTripAvailability(trip) } });
+    const availability = getTripAvailability(trip);
+    if (req.userId !== trip.driver_id) {
+      trip.packages = (trip.packages || []).map(p => ({ id: p.id, package_type: p.package_type, size: p.size, status: p.status, is_fragile: p.is_fragile }));
+      trip.bookings = (trip.bookings || []).map(b => b.passenger?.id === req.userId ? b : {
+        status: b.status, seats: b.seats, approval_status: b.approval_status,
+        pickup_stop_id: b.pickup_stop_id, dropoff_stop_id: b.dropoff_stop_id,
+        passenger: b.passenger, pickup_stop: b.pickup_stop, dropoff_stop: b.dropoff_stop,
+      });
+    }
+    res.json({ trip: { ...trip, availability } });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch trip' });
   }
@@ -791,6 +801,9 @@ router.post('/:id/checkin/:bookingId', verifyAuth, async (req, res) => {
 router.post('/:id/noshow/:bookingId', verifyAuth, async (req, res) => {
   try {
     const { data: trip } = await supabase.from('trips').select('from_city, to_city, driver:users!trips_driver_id_fkey(full_name), bookings(passenger_id, status)').eq('id', req.params.id).single();
+    // Only the trip's driver can mark a no-show (security audit 2026-12-30).
+    const { data: own } = await supabase.from('trips').select('driver_id').eq('id', req.params.id).single();
+    if (!own || own.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
     const { error } = await supabase
       .from('bookings')
       .update({ status: 'no_show', is_no_show: true })
