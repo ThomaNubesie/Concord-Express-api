@@ -6,6 +6,17 @@ const { verifyAuth } = require('../middleware/auth');
 const { formatTimeInZone, formatDateTimeInZone } = require('../lib/timezone');
 const { Notif, sendNotification } = require('../lib/notifications');
 
+// Short, unambiguous Interac reference (no 0/O/1/I), unique across bookings.
+async function newInteracReference() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let i = 0; i < 8; i++) {
+    let r = 'CX-'; for (let j = 0; j < 5; j++) r += A[Math.floor(Math.random() * A.length)];
+    const { data } = await supabase.from('bookings').select('id').eq('interac_reference', r).maybeSingle();
+    if (!data) return r;
+  }
+  throw new Error('Could not create a payment reference. Please try again.');
+}
+
 // ── POST /api/bookings — Create booking ───────────────────────────────────────
 
 router.post('/', verifyAuth, async (req, res) => {
@@ -111,8 +122,17 @@ router.post('/', verifyAuth, async (req, res) => {
       ? { destination: driverProfile.stripe_account_id, amount: Math.round(fareAmount * 0.9 * 100) }
       : undefined;
 
-    let paymentIntent, clientSecret = null;
-    if (payment_method_id) {
+    let paymentIntent, clientSecret = null, interac = null;
+    const isInterac = payment_method_id === 'interac';
+    if (isInterac) {
+      // Interac e-Transfer: no card charge. The seat is held until departure;
+      // the deposit is matched later by its CX- reference (POST /api/interac/inbound).
+      interac = {
+        email:        process.env.INTERAC_EMAIL || 'concordexpress26@gmail.com',
+        amount_cents: chargeCents,
+        reference:    await newInteracReference(),
+      };
+    } else if (payment_method_id) {
       paymentIntent = await stripe.paymentIntents.create({
         amount:         chargeCents,
         currency:       'cad',
@@ -162,7 +182,10 @@ router.post('/', verifyAuth, async (req, res) => {
         total_amount:             totalAmount,
         status:                   bookingStatus,
         approval_status:          approvalStatus,
-        stripe_payment_intent_id: paymentIntent.id,
+        stripe_payment_intent_id: paymentIntent ? paymentIntent.id : null,
+        payment_provider:         isInterac ? 'interac' : undefined,
+        interac_reference:        interac ? interac.reference : undefined,
+        interac_amount_cents:     interac ? interac.amount_cents : undefined,
         agreement_signed_at:      new Date().toISOString(),
         credit_applied:           creditUsed,
       })
@@ -171,7 +194,7 @@ router.post('/', verifyAuth, async (req, res) => {
 
     if (bookingError) {
       // Cancel the payment intent if booking failed
-      await stripe.paymentIntents.cancel(paymentIntent.id);
+      if (paymentIntent) await stripe.paymentIntents.cancel(paymentIntent.id);
       throw bookingError;
     }
 
@@ -250,7 +273,7 @@ router.post('/', verifyAuth, async (req, res) => {
       trip.to_city
     );
 
-    res.status(201).json({ booking, bookingId: booking.id, clientSecret });
+    res.status(201).json({ booking, bookingId: booking.id, clientSecret, interac });
   } catch (err) {
     console.error('[Bookings] create error:', err);
     res.status(500).json({ error: err.message || 'Failed to create booking' });
@@ -329,7 +352,9 @@ router.patch('/:id/confirm', verifyAuth, async (req, res) => {
     }
 
     // Capture payment — release escrow to driver
-    await stripe.paymentIntents.capture(booking.stripe_payment_intent_id);
+    if (booking.stripe_payment_intent_id) {
+      await stripe.paymentIntents.capture(booking.stripe_payment_intent_id);
+    }
 
     // Update booking
     await supabase

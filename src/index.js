@@ -89,6 +89,7 @@ loadRoute('/api/auth',          './routes/auth');
 loadRoute('/api/users',         './routes/users');
 loadRoute('/api/trips',         './routes/trips');
 loadRoute('/api/bookings',      './routes/bookings');
+loadRoute('/api/interac',       './routes/interac');
 loadRoute('/api/payments',      './routes/payments');
 loadRoute('/api/messages',      './routes/messages');
 loadRoute('/api/ratings',       './routes/ratings');
