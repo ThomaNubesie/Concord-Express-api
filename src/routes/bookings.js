@@ -1,6 +1,7 @@
 const express    = require('express');
 const router     = express.Router();
 const supabase   = require('../lib/supabase');
+const { allowedCredit, consumeCredit } = require('../lib/credits');
 const stripe     = require('../lib/stripe');
 const { verifyAuth } = require('../middleware/auth');
 const { formatTimeInZone, formatDateTimeInZone } = require('../lib/timezone');
@@ -92,7 +93,7 @@ router.post('/', verifyAuth, async (req, res) => {
     // Must match what the app shows (constants/taxes.ts, CA rate).
     const taxAmount   = round2(bookingFee * FEE_TAX_RATE);
 
-    const creditUsed  = Math.min(credit_to_apply, fareAmount + bookingFee);
+    const creditUsed  = await allowedCredit(req.userId, credit_to_apply, fareAmount + bookingFee); // never trust the client's amount
     const totalAmount = round2(Math.max(0, fareAmount + bookingFee + taxAmount - creditUsed));
     // Approval trips authorize the card now and capture on driver approval.
     const needsApproval = trip.booking_type === 'approval';
@@ -239,16 +240,7 @@ router.post('/', verifyAuth, async (req, res) => {
 
     // Mark loyalty credits as used
     if (creditUsed > 0) {
-      await supabase
-        .from('loyalty_credits')
-        .update({
-          used_at:         new Date().toISOString(),
-          used_in_booking: booking.id,
-        })
-        .eq('user_id', req.userId)
-        .is('used_at', null)
-        .gte('amount', creditUsed)
-        .limit(1);
+      await consumeCredit(req.userId, creditUsed, booking.id);
     }
 
     // Get stop details for notification
@@ -617,7 +609,7 @@ router.post('/init-flutterwave', verifyAuth, async (req, res) => {
     const fareAmount  = trip.price_per_seat * seats;
     const bookingFee  = round2(BOOKING_FEE * seats);
     const taxAmount   = round2(bookingFee * FEE_TAX_RATE);
-    const creditUsed  = Math.min(credit_to_apply, fareAmount + bookingFee);
+    const creditUsed  = await allowedCredit(req.userId, credit_to_apply, fareAmount + bookingFee); // never trust the client's amount
     const totalAmount = round2(Math.max(0, fareAmount + bookingFee + taxAmount - creditUsed));
 
     // Get currency for passenger's country
@@ -643,6 +635,7 @@ router.post('/init-flutterwave', verifyAuth, async (req, res) => {
       agreement_signed_at: new Date().toISOString(),
     }).select().single();
     if (bookingError) throw bookingError;
+    if (creditUsed > 0) await consumeCredit(req.userId, creditUsed, booking.id);
 
     // Generate Flutterwave payment link
     const fwRes = await fetch('https://api.flutterwave.com/v3/payments', {

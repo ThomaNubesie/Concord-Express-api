@@ -1,6 +1,7 @@
 const express  = require('express');
 const router   = express.Router();
 const supabase = require('../lib/supabase');
+const { spendableBalance } = require('../lib/credits');
 const { verifyAuth } = require('../middleware/auth');
 
 // ---- Config ----
@@ -39,7 +40,8 @@ router.get('/', verifyAuth, async (req, res) => {
     total_trips:             user?.total_trips ?? 0,
     is_founding:             user?.is_founding_member ?? false,
     referral_code:           user?.referral_code ?? null,
-    available_credit:        credits?.reduce((s, c) => s + parseFloat(c.amount), 0) ?? 0,
+    available_credit:        await spendableBalance(req.userId),   // pending referral rewards are not spendable yet
+    pending_credit:          (credits || []).filter(c => c.type === 'referral_pending').reduce((s, c) => s + parseFloat(c.amount), 0),
     credits:                 credits ?? [],
     draw_entries_this_month: draw?.[0]?.entries ?? 0,
     referral_count:          referralCount ?? 0,
