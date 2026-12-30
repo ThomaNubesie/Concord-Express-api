@@ -25,7 +25,9 @@ router.patch('/me', verifyAuth, async (req, res) => {
 
 // PATCH /api/users/me/driver-profile — update driver profile settings
 router.patch('/me/driver-profile', verifyAuth, async (req, res) => {
-  const allowed = ['default_cash_only', 'vehicle_make', 'vehicle_model', 'vehicle_year', 'vehicle_color', 'vehicle_plate', 'vehicle_province', 'vehicle_seats', 'vehicle_image_url', 'interac_contact'];
+  const allowed = ['default_cash_only', 'vehicle_make', 'vehicle_model', 'vehicle_year', 'vehicle_color', 'vehicle_plate', 'vehicle_province', 'vehicle_seats', 'vehicle_image_url', 'interac_contact',
+    // payout settings (audit 2026-12-30: the payout screen could never save these)
+    'payout_method', 'interac_email', 'flutterwave_phone', 'auto_payout_enabled', 'auto_payout_day'];
   const updates = {};
   for (const field of allowed) {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
@@ -134,38 +136,6 @@ router.get('/me/savings', verifyAuth, async (req, res) => {
   }
 });
 
-router.get('/:id', async (req, res) => {
-  const { data, error } = await supabase
-    .from('users')
-    .select(`
-      id, full_name, avatar_url,
-      rating_as_driver, rating_as_passenger,
-      total_trips, total_trips_driver,
-      is_verified, is_founding_member, country, language,
-      created_at, total_co2_saved_kg,
-      driver_profile:driver_profiles (
-        id, vehicle_make, vehicle_model, vehicle_year,
-        vehicle_color, vehicle_seats,
-        vehicle_image_url, identity_verified, bio
-      )
-    `)
-    .eq('id', req.params.id).single();
-  if (error) return res.status(404).json({ error: 'User not found' });
-
-  // Fetch ratings
-  let ratings = [];
-  try {
-    const { data: ratingsData } = await supabase
-      .from('ratings')
-      .select('id, score, comment, created_at, rater:rater_id (full_name, avatar_url)')
-      .eq('ratee_id', req.params.id)
-      .order('created_at', { ascending: false })
-      .limit(10);
-    ratings = ratingsData || [];
-  } catch (e) { /* ratings table may not exist */ }
-
-  res.json({ user: data, ratings });
-});
 
 router.delete('/me', verifyAuth, async (req, res) => {
   try {
@@ -327,6 +297,40 @@ router.post('/push-token', verifyAuth, async (req, res) => {
     .eq('id', req.userId);
   if (error) return res.status(500).json({ error: 'Failed to save push token' });
   res.json({ ok: true });
+});
+
+// Public profile — declared LAST so it doesn't swallow /blocked, /driver-profile-status… (audit 2026-12-30)
+router.get('/:id', async (req, res) => {
+  const { data, error } = await supabase
+    .from('users')
+    .select(`
+      id, full_name, avatar_url,
+      rating_as_driver, rating_as_passenger,
+      total_trips, total_trips_driver,
+      is_verified, is_founding_member, country, language,
+      created_at, total_co2_saved_kg,
+      driver_profile:driver_profiles (
+        id, vehicle_make, vehicle_model, vehicle_year,
+        vehicle_color, vehicle_seats,
+        vehicle_image_url, identity_verified, bio
+      )
+    `)
+    .eq('id', req.params.id).single();
+  if (error) return res.status(404).json({ error: 'User not found' });
+
+  // Fetch ratings
+  let ratings = [];
+  try {
+    const { data: ratingsData } = await supabase
+      .from('ratings')
+      .select('id, score, comment, created_at, rater:rater_id (full_name, avatar_url)')
+      .eq('ratee_id', req.params.id)
+      .order('created_at', { ascending: false })
+      .limit(10);
+    ratings = ratingsData || [];
+  } catch (e) { /* ratings table may not exist */ }
+
+  res.json({ user: data, ratings });
 });
 
 module.exports = router;

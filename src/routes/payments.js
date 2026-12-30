@@ -49,6 +49,10 @@ router.post('/attach-method', verifyAuth, async (req, res) => {
 
 router.delete('/methods/:id', verifyAuth, async (req, res) => {
   try {
+    // Only a card on the caller's own Stripe customer (audit 2026-12-30)
+    const { data: u } = await supabase.from('users').select('stripe_customer_id').eq('id', req.userId).single();
+    const pm = await stripe.paymentMethods.retrieve(req.params.id);
+    if (!u?.stripe_customer_id || pm.customer !== u.stripe_customer_id) return res.status(404).json({ error: 'Card not found' });
     await stripe.paymentMethods.detach(req.params.id);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: 'Failed to remove payment method' }); }
@@ -346,7 +350,10 @@ router.get('/identity-status', verifyAuth, async (req, res) => {
 // POST /api/payments/verification-fee — Charge verification fee (+ optional driver subscription)
 router.post('/verification-fee', verifyAuth, async (req, res) => {
   try {
-    const { payment_method_id, role, is_founding_member, province } = req.body;
+    const { payment_method_id, role, province } = req.body;
+    // Founder price comes from the account, never from the app (audit 2026-12-30).
+    const { data: fm } = await supabase.from('users').select('is_founding_member').eq('id', req.userId).single();
+    const is_founding_member = !!fm?.is_founding_member;
 
     // Idempotency guard: never charge a user who has already paid the
     // verification fee. Protects against a double-charge if the verification
@@ -488,9 +495,10 @@ router.post('/verification-receipt', verifyAuth, async (req, res) => {
 // POST /api/payments/flutterwave-init — Generate Flutterwave payment link (keeps secret key server-side)
 router.post('/flutterwave-init', verifyAuth, async (req, res) => {
   try {
-    const { role, is_founding_member } = req.body;
+    const { role } = req.body;
     const { data: user } = await supabase
-      .from('users').select('full_name, email').eq('id', req.userId).single();
+      .from('users').select('full_name, email, is_founding_member').eq('id', req.userId).single();
+    const is_founding_member = !!user?.is_founding_member;
 
     const VERIFY_FEE = 3.99;
     const DRIVER_FEE = is_founding_member ? 10.00 : 20.00;

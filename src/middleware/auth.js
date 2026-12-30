@@ -17,7 +17,8 @@ const verifyAuth = (req, res, next) => {
     req.userId = decoded.userId || decoded.id || decoded.sub;
     // A sign-up token (purpose: 'signup') only proves a code was entered; it is
     // not a login. Same for any token that names no user.
-    if (decoded.purpose || !req.userId) return res.status(401).json({ error: 'Invalid or expired token' });
+    // A refresh token is not a login either (audit 2026-12-30: 30-day refresh tokens worked as access tokens).
+    if (decoded.purpose || decoded.type === 'refresh' || !req.userId) return res.status(401).json({ error: 'Invalid or expired token' });
     req.user   = decoded;
     next();
   } catch (err) {

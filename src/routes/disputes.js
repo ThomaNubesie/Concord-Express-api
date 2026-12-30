@@ -22,8 +22,11 @@ router.post('/', verifyAuth, async (req, res) => {
 });
 
 router.get('/:id', verifyAuth, async (req, res) => {
-  const { data, error } = await supabase.from('disputes').select('*').eq('id', req.params.id).single();
+  const { data, error } = await supabase.from('disputes').select('*, booking:bookings(passenger_id, trip:trips(driver_id))').eq('id', req.params.id).single();
   if (error) return res.status(404).json({ error: 'Dispute not found' });
+  // Only the reporter and the two people on the booking (audit 2026-12-30)
+  if (![data.reporter_id, data.booking?.passenger_id, data.booking?.trip?.driver_id].includes(req.userId)) return res.status(404).json({ error: 'Dispute not found' });
+  delete data.booking;
   res.json({ dispute: data });
 });
 

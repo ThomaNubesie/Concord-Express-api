@@ -55,7 +55,11 @@ app.use((req, res, next) => {
 app.use('/api/bookings', rateLimit({ windowMs: 60000, max: 30, message: { error: 'Too many requests' } }));
 app.use('/api/auth',     rateLimit({ windowMs: 60000, max: 20, message: { error: 'Too many requests' } }));
 
-const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 500, message: { error: 'Too many requests' } });
+// AI endpoints cost money per call — tight per-IP limits (audit 2026-12-30: they need no login)
+app.use('/api/auth/extract-intent', rateLimit({ windowMs: 10 * 60 * 1000, max: 30, message: { error: 'Too many requests' } }));
+app.use('/api/users/translate', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, message: { error: 'Too many requests' } }));
+// 1500 / 15 min: the current store app polls every 8 s (one call per booking), which tripped 500 for normal users.
+const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 1500, message: { error: 'Too many requests' } });
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: { error: 'Too many login attempts. Please wait 15 minutes.' } });
 app.use('/api/auth/send-otp', authLimiter);
 app.use('/api/auth/verify-otp', authLimiter);

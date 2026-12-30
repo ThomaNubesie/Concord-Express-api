@@ -52,8 +52,13 @@ router.post('/card', verifyAuth, async (req, res) => {
       automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
       description: `ConcordXpress driver subscription — 1 year${sub.founder ? ' (founder)' : ''}`,
       metadata: { user_id: req.userId, kind: 'driver_subscription', subtotal_cents: String(price.subtotal_cents), tax_cents: String(price.tax_cents), province: price.province },
-    }, { idempotencyKey: `drvsub-${req.userId}-${new Date().toISOString().slice(0, 13)}` });
+    // Same card within a minute = the same charge (double tap). Audit 2026-12-30: the key used to be per user per
+    // hour, so a second payment reused the first charge but still added another year, and a new card failed.
+    }, { idempotencyKey: `drvsub-${req.userId}-${payment_method_id}-${new Date().toISOString().slice(0, 16)}` });
     if (!['succeeded', 'processing'].includes(pi.status)) return res.status(400).json({ error: 'Payment failed. Please check your card.' });
+    // A replayed charge must never add a year twice.
+    const { data: seen } = await supabase.from('driver_subscription_payments').select('period_end').eq('stripe_payment_intent_id', pi.id).maybeSingle();
+    if (seen) return res.json({ active: true, expires_at: seen.period_end });
     const period_end = await extendOneYear(req.userId, price.subtotal_cents);
     await supabase.from('driver_subscription_payments').insert({
       user_id: req.userId, method: 'card', status: 'paid', ...pick(price), founder: sub.founder,

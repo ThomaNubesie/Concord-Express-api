@@ -359,7 +359,9 @@ router.post('/refresh', async (req, res) => {
     const { refresh_token } = req.body;
     if (!refresh_token) return res.status(400).json({ error: 'Refresh token required' });
     const decoded = jwt.verify(refresh_token, JWT_SECRET);
-    const { data: user } = await supabase.from('users').select('*').eq('id', decoded.sub).single();
+    // Only a refresh token can be refreshed (an access token can't renew itself forever).
+    if (decoded.type !== 'refresh') return res.status(401).json({ error: 'Invalid refresh token' });
+    const { data: user } = await supabase.from('users').select('id').eq('id', decoded.sub || decoded.userId).single();
     if (!user) return res.status(401).json({ error: 'User not found' });
     const { accessToken, refreshToken } = makeTokens(user.id);
     res.json({ access_token: accessToken, refresh_token: refreshToken });
@@ -478,7 +480,13 @@ router.post('/admin-verify', async (req, res) => {
 
     // Verify OTP (password was already verified in admin-login step)
     const stored = await getOTP('admin-' + user.id);
-    if (!stored || stored.otp !== otp) return res.status(401).json({ error: 'Invalid verification code' });
+    if (!stored) return res.status(401).json({ error: 'Invalid verification code' });
+    // 5 wrong tries kill the code (audit 2026-12-30: no attempt limit)
+    if ((stored.attempts || 0) >= 5) { await deleteOTP('admin-' + user.id); return res.status(401).json({ error: 'Too many attempts. Sign in again.' }); }
+    if (stored.otp !== otp) {
+      await supabase.from('otp_store').update({ attempts: (stored.attempts || 0) + 1 }).eq('key', 'admin-' + user.id);
+      return res.status(401).json({ error: 'Invalid verification code' });
+    }
     if (new Date(stored.expires) < new Date()) return res.status(401).json({ error: 'Code expired' });
     await deleteOTP('admin-' + user.id);
 

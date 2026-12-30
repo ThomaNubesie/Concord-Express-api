@@ -10,7 +10,14 @@ router.post('/', verifyAuth, async (req, res) => {
   const { data: booking } = await supabase.from('bookings')
     .select('passenger_id, trip:trips(driver_id, departure_at)').eq('id', booking_id).single();
   if (!booking) return res.status(404).json({ error: 'Booking not found' });
+  // Only the two people on this booking can rate each other, once, with a score of 1–5 (audit 2026-12-30)
   const isPassenger = req.userId === booking.passenger_id;
+  const isDriver    = req.userId === booking.trip?.driver_id;
+  if (!isPassenger && !isDriver) return res.status(403).json({ error: 'Not your booking' });
+  if (ratee_id !== (isPassenger ? booking.trip?.driver_id : booking.passenger_id)) return res.status(400).json({ error: 'You can only rate the other person on this booking' });
+  if (!Number.isInteger(Number(score)) || Number(score) < 1 || Number(score) > 5) return res.status(400).json({ error: 'Score must be 1 to 5' });
+  const { data: dup } = await supabase.from('ratings').select('id').eq('booking_id', booking_id).eq('rater_id', req.userId).maybeSingle();
+  if (dup) return res.status(409).json({ error: 'Already rated' });
   const role        = isPassenger ? 'passenger_rates_driver' : 'driver_rates_passenger';
   const expiresAt   = new Date(booking.trip.departure_at);
   expiresAt.setHours(expiresAt.getHours() + 48);

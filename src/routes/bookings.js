@@ -359,7 +359,12 @@ router.patch('/:id', verifyAuth, async (req, res) => {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
     }
     if (Object.keys(updates).length === 0) return res.status(400).json({ error: 'No valid fields' });
-    const { data, error } = await supabase.from('bookings').update(updates).eq('id', req.params.id).select().single();
+    // Only the booking's passenger or the trip's driver (audit 2026-12-30)
+    const { data: own } = await supabase.from('bookings').select('passenger_id, trip:trips(driver_id)').eq('id', req.params.id).maybeSingle();
+    if (!own) return res.status(404).json({ error: 'Booking not found' });
+    if (own.passenger_id !== req.userId && own.trip?.driver_id !== req.userId) return res.status(403).json({ error: 'Not your booking' });
+    const { data, error } = await supabase.from('bookings').update(updates).eq('id', req.params.id)
+      .select('id, status, rated_at, rating_notified_count, checked_in_at, checkin_extended_mins').single();
     if (error) throw error;
     res.json({ booking: data });
   } catch (err) {
@@ -800,18 +805,20 @@ router.get('/', verifyAuth, async (req, res) => {
           price_per_seat, status, cash_only, pref_ac, pref_music, pref_quiet_ride,
           pref_luggage, pref_wait_mins, notes, accepts_packages,
           driver:users!trips_driver_id_fkey(
-            id, full_name, avatar_url, rating_as_driver, total_trips_driver, phone
+            id, full_name, avatar_url, rating_as_driver, total_trips_driver
           ),
           pickup_stops(*),
           dropoff_stops(*),
           break_stops(*),
-          bookings(id, status, seats, passenger:users!bookings_passenger_id_fkey(id, full_name, avatar_url))
+          bookings(status, seats, passenger:users!bookings_passenger_id_fkey(id, full_name, avatar_url))
         ),
         pickup_stop:pickup_stops!bookings_pickup_stop_id_fkey(id, area, departs_at),
         dropoff_stop:dropoff_stops!bookings_dropoff_stop_id_fkey(id, area)
       `)
       .eq('passenger_id', req.userId)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(100);
+    // Driver phone is only shared through /trips/:id/contacts once the trip starts (audit 2026-12-30).
 
     if (status) query = query.eq('status', status);
 

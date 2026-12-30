@@ -34,6 +34,18 @@ function getComfortScore(trip) {
   return score;
 }
 
+// Who is asking about this trip/booking? (Audit 2026-12-30: several trip actions had no ownership check.)
+async function roleOn(tripId, bookingId, userId) {
+  const { data: t } = await supabase.from('trips').select('driver_id').eq('id', tripId).maybeSingle();
+  let b = null;
+  if (bookingId) ({ data: b } = await supabase.from('bookings').select('passenger_id, trip_id').eq('id', bookingId).maybeSingle());
+  return {
+    exists: !!t && (!bookingId || (!!b && b.trip_id === tripId)),
+    isDriver: !!t && t.driver_id === userId,
+    isPassenger: !!b && b.trip_id === tripId && b.passenger_id === userId,
+  };
+}
+
 // GET /api/trips - Search with priority sorting
 router.get('/', async (req, res) => {
   try {
@@ -502,6 +514,20 @@ router.patch('/:id', verifyAuth, async (req, res) => {
     for (const field of allowedFields) {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
     }
+    // Same rules as posting (audit 2026-12-30: edits skipped the price range and 2015+ car rule)
+    if (updates.price_per_seat !== undefined) {
+      const bounds = await routeQuote(trip.from_city, trip.to_city);
+      const p = Number(updates.price_per_seat);
+      if (!Number.isFinite(p) || p < bounds.floor || p > bounds.ceiling) {
+        return res.status(400).json({ error: `Price must be between $${bounds.floor} and $${bounds.ceiling} for this route · Le prix doit être entre ${bounds.floor} $ et ${bounds.ceiling} $ pour ce trajet` });
+      }
+    }
+    if (updates.vehicle_year != null && updates.vehicle_year !== '' && Number(updates.vehicle_year) < MIN_VEHICLE_YEAR) {
+      return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
+    }
+    if (updates.seats_total !== undefined && (!Number.isInteger(Number(updates.seats_total)) || Number(updates.seats_total) < 1 || Number(updates.seats_total) > 8)) {
+      return res.status(400).json({ error: 'Seats must be 1 to 8' });
+    }
     // Payment types can change only while nobody has booked (lockState 'unlocked').
     if (lockState === 'unlocked' && Array.isArray(req.body.payment_methods)) {
       Object.assign(updates, tripPayFields(req.body.payment_methods, false));
@@ -582,6 +608,7 @@ router.delete('/:id', verifyAuth, async (req, res) => {
 // PATCH /api/trips/:id/stops/:stopId/complete
 router.patch('/:id/stops/:stopId/complete', verifyAuth, async (req, res) => {
   try {
+    if (!(await roleOn(req.params.id, null, req.userId)).isDriver) return res.status(403).json({ error: 'Not your trip' });
     const { data: stop, error } = await supabase.from('pickup_stops')
       .update({ is_done: true, done_at: new Date().toISOString() })
       .eq('id', req.params.stopId).eq('trip_id', req.params.id).select().single();
@@ -783,6 +810,9 @@ router.post('/:id/complete', verifyAuth, async (req, res) => {
 // POST /api/trips/:id/checkin/:bookingId — Driver checks in a passenger
 router.post('/:id/checkin/:bookingId', verifyAuth, async (req, res) => {
   try {
+    const who = await roleOn(req.params.id, req.params.bookingId, req.userId);
+    if (!who.exists) return res.status(404).json({ error: 'Booking not found' });
+    if (!who.isDriver && !who.isPassenger) return res.status(403).json({ error: 'Not your trip' });
     const { data: booking, error } = await supabase
       .from('bookings')
       .update({ checked_in_at: new Date().toISOString(), status: 'active' })
@@ -857,6 +887,9 @@ router.post('/:id/noshow/:bookingId', verifyAuth, async (req, res) => {
 // POST /api/trips/:id/extend-checkin/:bookingId — Passenger requests more time
 router.post('/:id/extend-checkin/:bookingId', verifyAuth, async (req, res) => {
   try {
+    const who = await roleOn(req.params.id, req.params.bookingId, req.userId);
+    if (!who.exists) return res.status(404).json({ error: 'Booking not found' });
+    if (!who.isDriver && !who.isPassenger) return res.status(403).json({ error: 'Not your trip' });
     const { mins = 5 } = req.body;
     const safeMins = [5, 10].includes(parseInt(mins)) ? parseInt(mins) : 5;
     // Get current extension
@@ -889,6 +922,7 @@ router.post('/:id/extend-checkin/:bookingId', verifyAuth, async (req, res) => {
 router.post('/:id/passenger-running-late', verifyAuth, async (req, res) => {
   try {
     const { booking_id } = req.body;
+    if (!(await roleOn(req.params.id, booking_id, req.userId)).isPassenger) return res.status(403).json({ error: 'Not your booking' });
     const { data: trip } = await supabase
       .from('trips')
       .select('driver_id, from_city, driver:users!trips_driver_id_fkey(full_name, fcm_token)')
