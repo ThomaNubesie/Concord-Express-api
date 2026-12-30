@@ -8,6 +8,7 @@ const { formatTimeInZone } = require('../lib/timezone');
 
 // Route price bounds — synced with constants/cities.ts ROUTES array
 const { routeQuote } = require('../lib/routePricing');
+const { complianceOf, isEnforced, MIN_VEHICLE_YEAR } = require('../lib/driverCompliance');
 
 
 function getTripAvailability(trip) {
@@ -360,6 +361,23 @@ router.post('/', verifyAuth, async (req, res) => {
       if (!sub.active) {
         return res.status(402).json({ code: 'SUBSCRIPTION_REQUIRED', expires_at: sub.expires_at,
           error: 'Your driver subscription is not active. Renew it to post trips. · Votre abonnement conducteur n’est pas actif. Renouvelez-le pour publier des trajets.' });
+      }
+    }
+
+    // Driver requirements (Thomas, 2026-12-30): face scan, 2015+ vehicle, licence, registration, insurance,
+    // safety certificate, vulnerable sector check — new drivers now, existing drivers from driver_docs_deadline.
+    if (vehicle_year != null && vehicle_year !== '' && Number(vehicle_year) < MIN_VEHICLE_YEAR) {
+      return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
+    }
+    {
+      const [{ data: dp }, { data: du }] = await Promise.all([
+        supabase.from('driver_profiles').select('*').eq('user_id', req.userId).maybeSingle(),
+        supabase.from('users').select('identity_verified').eq('id', req.userId).maybeSingle(),
+      ]);
+      if (await isEnforced(dp)) {
+        const c = complianceOf(dp, du);
+        if (!c.ok) return res.status(403).json({ code: 'DRIVER_DOCS_REQUIRED', missing: c.missing,
+          error: 'Finish your driver documents before posting a trip. · Complétez vos documents de conducteur avant de publier un trajet.' });
       }
     }
 

@@ -30,6 +30,9 @@ router.patch('/me/driver-profile', verifyAuth, async (req, res) => {
   for (const field of allowed) {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
   }
+  if (updates.vehicle_year != null && updates.vehicle_year !== '' && Number(updates.vehicle_year) < 2015) {
+    return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
+  }
   const { data, error } = await supabase
     .from('driver_profiles')
     .upsert({ user_id: req.userId, ...updates }, { onConflict: 'user_id' })

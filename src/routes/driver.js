@@ -4,14 +4,50 @@ const router   = express.Router();
 const supabase = require('../lib/supabase');
 const { verifyAuth } = require('../middleware/auth');
 
-router.post('/verify', verifyAuth, async (req, res) => {
-  const { doc_type, file_url } = req.body;
-  const validDocs = ['licence', 'insurance', 'registration', 'photo', 'abstract'];
-  if (!validDocs.includes(doc_type)) return res.status(400).json({ error: 'Invalid doc type' });
+// The old app sent a placeholder link instead of a file. Refuse it so nothing is marked "uploaded" without a file.
+router.post('/verify', verifyAuth, (req, res) => {
+  res.status(410).json({ code: 'UPDATE_APP', error: 'Please update ConcordXpress to upload your documents. · Mettez à jour ConcordXpress pour téléverser vos documents.' });
+});
+
+// ── Driver documents (real files, private bucket driver-docs) ─────────────────
+const multer = require('multer');
+const { DOCS, DOC_LABEL, MIN_VEHICLE_YEAR, complianceOf, isEnforced } = require('../lib/driverCompliance');
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+
+// GET /api/driver/documents — status of every requirement
+router.get('/documents', verifyAuth, async (req, res) => {
+  const [{ data: p }, { data: u }] = await Promise.all([
+    supabase.from('driver_profiles').select('*').eq('user_id', req.userId).maybeSingle(),
+    supabase.from('users').select('identity_verified').eq('id', req.userId).maybeSingle(),
+  ]);
+  const c = complianceOf(p, u);
+  res.json({
+    ok: c.ok, missing: c.missing, enforced: await isEnforced(p), min_vehicle_year: MIN_VEHICLE_YEAR,
+    vehicle_year: p?.vehicle_year ?? null, face_scan: !c.missing.includes('face_scan'),
+    documents: DOCS.map(d => ({ doc: d, label: DOC_LABEL[d], status: c.docs[d], note: p?.[`${d}_note`] || null,
+      expires_at: p?.[`${d}_expires_at`] || null, has_file: !!p?.[`${d}_url`] })),
+  });
+});
+
+// POST /api/driver/documents/:doc — multipart field "file" (photo or PDF, max 10 MB)
+router.post('/documents/:doc', verifyAuth, (req, res, next) => upload.single('file')(req, res, err => {
+  if (err) return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'File too large (max 10 MB) · Fichier trop volumineux (10 Mo max)' : 'Upload failed' });
+  next();
+}), async (req, res) => {
+  const doc = req.params.doc;
+  if (!DOCS.includes(doc)) return res.status(400).json({ error: 'Unknown document' });
+  const f = req.file;
+  if (!f || !EXT[f.mimetype]) return res.status(400).json({ error: 'Send a photo (JPG, PNG, HEIC) or a PDF · Envoyez une photo ou un PDF' });
+  const path = `${req.userId}/${doc}-${Date.now()}.${EXT[f.mimetype]}`;
+  const { error: upErr } = await supabase.storage.from('driver-docs').upload(path, f.buffer, { contentType: f.mimetype, upsert: false });
+  if (upErr) { console.error('[docs] upload', upErr.message); return res.status(500).json({ error: 'Upload failed' }); }
   const { error } = await supabase.from('driver_profiles').upsert({
-    user_id: req.userId, [`${doc_type}_status`]: 'uploaded', [`${doc_type}_url`]: file_url,
+    user_id: req.userId, [`${doc}_status`]: 'uploaded', [`${doc}_url`]: path, [`${doc}_note`]: null,
+    [`${doc}_reviewed_at`]: null, [`${doc}_expires_at`]: null,
   }, { onConflict: 'user_id' });
-  if (error) return res.status(500).json({ error: 'Failed to update verification' });
+  if (error) return res.status(500).json({ error: 'Failed to save document' });
+  await supabase.from('driver_doc_reviews').insert({ user_id: req.userId, doc, action: 'uploaded', actor_id: req.userId });
   res.json({ success: true, status: 'uploaded' });
 });
 
@@ -21,6 +57,9 @@ router.post('/vehicle', verifyAuth, async (req, res) => {
     vehicle_make, vehicle_model, vehicle_year, vehicle_color,
     vehicle_plate, vehicle_province, vehicle_seats, vehicle_image_url,
   } = req.body;
+  if (vehicle_year != null && vehicle_year !== '' && Number(vehicle_year) < 2015) {
+    return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
+  }
   const { error } = await supabase.from('driver_profiles').upsert({
     user_id: req.userId,
     vehicle_make, vehicle_model, vehicle_year, vehicle_color,
