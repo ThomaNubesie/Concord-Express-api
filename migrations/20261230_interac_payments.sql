@@ -26,3 +26,6 @@ create table if not exists public.interac_inbound (
   note          text
 );
 alter table public.interac_inbound enable row level security;  -- backend only (service key)
+
+-- HST on the booking fee is now charged (was shown in the app but not collected).
+alter table public.bookings add column if not exists tax_amount numeric(10,2) not null default 0;

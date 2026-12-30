@@ -6,6 +6,10 @@ const { verifyAuth } = require('../middleware/auth');
 const { formatTimeInZone, formatDateTimeInZone } = require('../lib/timezone');
 const { Notif, sendNotification } = require('../lib/notifications');
 
+const BOOKING_FEE  = 2.99;  // per seat, C$ — keep in sync with app constants/cities.ts
+const FEE_TAX_RATE = 0.13;  // HST on the booking fee (app constants/taxes.ts CA)
+const round2 = (n) => Math.round(n * 100) / 100;
+
 // Short, unambiguous Interac reference (no 0/O/1/I), unique across bookings.
 async function newInteracReference() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -74,10 +78,13 @@ router.post('/', verifyAuth, async (req, res) => {
 
     // Calculate amounts
     const fareAmount  = trip.price_per_seat * seats;
-    const bookingFee  = 2.99 * seats;
+    const bookingFee  = round2(BOOKING_FEE * seats);
+    // Carpool = cost-sharing: HST applies to the booking fee only, never the fare.
+    // Must match what the app shows (constants/taxes.ts, CA rate).
+    const taxAmount   = round2(bookingFee * FEE_TAX_RATE);
 
     const creditUsed  = Math.min(credit_to_apply, fareAmount + bookingFee);
-    const totalAmount = Math.max(0, fareAmount + bookingFee - creditUsed);
+    const totalAmount = round2(Math.max(0, fareAmount + bookingFee + taxAmount - creditUsed));
     // Approval trips authorize the card now and capture on driver approval.
     const needsApproval = trip.booking_type === 'approval';
 
@@ -115,7 +122,7 @@ router.post('/', verifyAuth, async (req, res) => {
     //  • Web (Stripe Elements) passes none → create an UNCONFIRMED card PaymentIntent
     //    and return its client_secret so the browser confirms the card itself.
     // Cash trips charge only the booking fee; card trips charge the full amount.
-    const chargeCents  = trip.cash_only ? Math.round(bookingFee * 100) : Math.round(totalAmount * 100);
+    const chargeCents  = trip.cash_only ? Math.round((bookingFee + taxAmount) * 100) : Math.round(totalAmount * 100);
     const captureMode  = 'automatic'; // debit the card directly — no escrow / hold
     const paymentMeta  = { trip_id, passenger_id: req.userId, driver_id: trip.driver_id, ...(trip.cash_only ? { cash_only: 'true' } : {}) };
     const transferData = (!trip.cash_only && driverProfile?.stripe_account_id)
@@ -179,6 +186,7 @@ router.post('/', verifyAuth, async (req, res) => {
         seats,
         fare_amount:              fareAmount,
         booking_fee:              bookingFee,
+        tax_amount:               taxAmount,
         total_amount:             totalAmount,
         status:                   bookingStatus,
         approval_status:          approvalStatus,
@@ -581,9 +589,10 @@ router.post('/init-flutterwave', verifyAuth, async (req, res) => {
       .from('users').select('full_name, email, country, language').eq('id', req.userId).single();
 
     const fareAmount  = trip.price_per_seat * seats;
-    const bookingFee  = 2.99 * seats;
+    const bookingFee  = round2(BOOKING_FEE * seats);
+    const taxAmount   = round2(bookingFee * FEE_TAX_RATE);
     const creditUsed  = Math.min(credit_to_apply, fareAmount + bookingFee);
-    const totalAmount = Math.max(0, fareAmount + bookingFee - creditUsed);
+    const totalAmount = round2(Math.max(0, fareAmount + bookingFee + taxAmount - creditUsed));
 
     // Get currency for passenger's country
     const COUNTRY_CURRENCY_MAP = {
@@ -599,7 +608,7 @@ router.post('/init-flutterwave', verifyAuth, async (req, res) => {
     const needsApproval = trip.booking_type === 'approval';
     const { data: booking, error: bookingError } = await supabase.from('bookings').insert({
       trip_id, passenger_id: req.userId, pickup_stop_id, dropoff_stop_id,
-      seats, fare_amount: fareAmount, booking_fee: bookingFee,
+      seats, fare_amount: fareAmount, booking_fee: bookingFee, tax_amount: taxAmount,
       total_amount: totalAmount, credit_applied: creditUsed,
       status:            'pending_payment',
       approval_status:   needsApproval ? 'pending' : 'approved',

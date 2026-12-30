@@ -150,7 +150,7 @@ const Notif = {
       category:  'trips',
       icon:      '✅',
       title:     `New Booking — ${passengerName}`,
-      body:      `${passengerName} booked a seat on your ${fromCity} → ${toCity} trip. Boards at ${stop} · ${time} · C$${amount} held in escrow.`,
+      body:      `${passengerName} booked a seat on your ${fromCity} → ${toCity} trip. Boards at ${stop} · ${time} · C$${amount} paid.`,
       actionUrl: '/driver/home',
     }),
 
@@ -318,7 +318,7 @@ const Notif = {
       category:  'trips',
       icon:      '✅',
       title:     `Booking Confirmed`,
-      body:      `Your seat is confirmed with ${driverName} for ${fromCity} → ${toCity} on ${date} at ${time}. C$${amount} held in escrow.`,
+      body:      `Your seat is confirmed with ${driverName} for ${fromCity} → ${toCity} on ${date} at ${time}. C$${amount} paid.`,
       actionUrl: '/passenger/home',
     }),
 
