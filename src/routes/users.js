@@ -12,10 +12,26 @@ router.get('/me', verifyAuth, async (req, res) => {
 });
 
 router.patch('/me', verifyAuth, async (req, res) => {
-  const allowed = ['full_name', 'email', 'avatar_url', 'fcm_token', 'role', 'city', 'language', 'country', 'phone'];
+  // Phone is the sign-in identity: it can't be changed here (audit 2026-12-30: no code was required).
+  const allowed = ['full_name', 'email', 'avatar_url', 'fcm_token', 'role', 'city', 'language', 'country'];
   const updates = {};
   for (const field of allowed) {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
+  }
+  if (updates.email !== undefined) {
+    const e = String(updates.email || '').trim().toLowerCase();
+    if (!e) { delete updates.email; }
+    else {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+      const { data: me } = await supabase.from('users').select('email').eq('id', req.userId).single();
+      if (me?.email === e) delete updates.email;
+      else {
+        const { data: taken } = await supabase.from('users').select('id').eq('email', e).neq('id', req.userId).maybeSingle();
+        if (taken) return res.status(409).json({ error: 'This email is already linked to another account.', code: 'EMAIL_EXISTS' });
+        updates.email = e;
+        updates.email_verified = false;   // confirmed only when they sign in with a code sent to it
+      }
+    }
   }
   const { data, error } = await supabase
     .from('users').update(updates).eq('id', req.userId).select().single();

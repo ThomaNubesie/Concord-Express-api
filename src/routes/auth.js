@@ -174,18 +174,14 @@ router.post('/verify-otp', async (req, res) => {
         // Check if email belongs to an email-only account (phone starts with 'email:')
         const { data: emailAccount } = await supabase
           .from('users').select('*').eq('email', safeEmail).single();
-        if (emailAccount && emailAccount.phone && emailAccount.phone.startsWith('email:')) {
-          // Merge: delete the email-only account and link email to phone account
-          await supabase.from('users').delete().eq('id', emailAccount.id);
-          await supabase.from('users').update({ email: safeEmail }).eq('id', existingUser.id);
-          existingUser.email = safeEmail;
-        } else if (emailAccount && emailAccount.id !== existingUser.id) {
+        // Never delete or take over another account from an email nobody proved they own (audit 2026-12-30).
+        if (emailAccount && emailAccount.id !== existingUser.id) {
           return res.status(409).json({
             error: 'This email is already linked to another account.',
             code: 'EMAIL_EXISTS',
           });
         } else {
-          await supabase.from('users').update({ email: safeEmail }).eq('id', existingUser.id);
+          await supabase.from('users').update({ email: safeEmail, email_verified: false }).eq('id', existingUser.id);
           existingUser.email = safeEmail;
         }
       }
@@ -208,10 +204,7 @@ router.post('/verify-otp', async (req, res) => {
       if (safeEmail) {
         const { data: emailConflict } = await supabase
           .from('users').select('*').eq('email', safeEmail).single();
-        if (emailConflict && emailConflict.phone && emailConflict.phone.startsWith('email:')) {
-          // Email-only account exists — merge by deleting it and using phone account
-          await supabase.from('users').delete().eq('id', emailConflict.id);
-        } else if (emailConflict) {
+        if (emailConflict) {
           return res.status(409).json({
             error: 'This email is already linked to another account. Use a different email or leave it blank.',
             code: 'EMAIL_EXISTS',
@@ -228,6 +221,7 @@ router.post('/verify-otp', async (req, res) => {
           phone:             e164,
           full_name:         safeName,
           email:             safeEmail,
+          email_verified:    false,   // typed in, not proven
           is_founding_member:(count ?? 0) < 100,
         })
         .select().single();
@@ -286,6 +280,13 @@ router.post('/verify-email-otp', async (req, res) => {
     }
     const safeName = cleanName(fullName) || 'Concord User';
     let { data: user } = await supabase.from('users').select('*').eq('email', e).single();
+    // An account that only typed this email in (never confirmed it) is not the email owner's account:
+    // detach the email so the real owner can't be signed in to someone else's account (audit 2026-12-30).
+    if (user && user.email_verified === false) {
+      await supabase.from('users').update({ email: null }).eq('id', user.id);
+      user = null;
+    }
+    if (user && !user.email_verified) await supabase.from('users').update({ email_verified: true }).eq('id', user.id);
     if (!user && mode === 'auto' && !isDemo) {
       return res.json({ success: true, needs_profile: true, signup_token: makeSignupToken({ email: e }) });
     }
@@ -293,7 +294,7 @@ router.post('/verify-email-otp', async (req, res) => {
       const { count } = await supabase.from('users').select('*', { count: 'exact', head: true });
       const { data: newUser, error: insertError } = await supabase
         .from('users')
-        .insert({ id: uuidv4(), email: e, phone: `email:${e}`, full_name: safeName, is_founding_member: (count ?? 0) < 100 })
+        .insert({ id: uuidv4(), email: e, email_verified: true, phone: `email:${e}`, full_name: safeName, is_founding_member: (count ?? 0) < 100 })
         .select().single();
       if (insertError) throw insertError;
       user = newUser;
@@ -341,7 +342,7 @@ router.post('/complete-signup', async (req, res) => {
 
     const { count } = await supabase.from('users').select('*', { count: 'exact', head: true });
     const { data: user, error: insertError } = await supabase.from('users').insert({
-      id: uuidv4(), phone, email: safeEmail, full_name: name,
+      id: uuidv4(), phone, email: safeEmail, email_verified: !!claim.email, full_name: name,
       ...(lang ? { language: lang } : {}), ...(ctry ? { country: ctry } : {}),
       is_founding_member: (count ?? 0) < 100,
     }).select().single();
