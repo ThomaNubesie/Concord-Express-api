@@ -535,6 +535,15 @@ function tripPayFields(methods, cashOnlyLegacy) {
 }
 
 // POST /api/trips
+const { subscriptionOf } = require('../lib/driverSubscription');
+const verGte = (v, min) => { const a = String(v || '0').split('.').map(Number), b = min.split('.').map(Number);
+  for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); } return true; };
+async function mustHaveSubscription(req) {
+  if (verGte(req.headers['x-app-version'], '1.1.0')) return true;
+  const { data } = await supabase.from('app_config').select('value').eq('key', 'driver_subscription_enforce_all').maybeSingle();
+  return data?.value === 'true';
+}
+
 router.post('/', verifyAuth, async (req, res) => {
   try {
     const { from_city, to_city, departure_at, seats_total, price_per_seat,
@@ -549,6 +558,16 @@ router.post('/', verifyAuth, async (req, res) => {
 
     if (!from_city || !to_city || !departure_at || !seats_total || !price_per_seat) {
       return res.status(400).json({ error: 'Missing required trip fields' });
+    }
+
+    // Yearly driver subscription required to post (Thomas, 2026-12-30). Enforced for app 1.1.0+;
+    // set app_config driver_subscription_enforce_all = 'true' to include older builds.
+    if (await mustHaveSubscription(req)) {
+      const sub = await subscriptionOf(req.userId);
+      if (!sub.active) {
+        return res.status(402).json({ code: 'SUBSCRIPTION_REQUIRED', expires_at: sub.expires_at,
+          error: 'Your driver subscription is not active. Renew it to post trips. · Votre abonnement conducteur n’est pas actif. Renouvelez-le pour publier des trajets.' });
+      }
     }
 
     const bounds = getRouteBounds(from_city.toLowerCase(), to_city.toLowerCase());

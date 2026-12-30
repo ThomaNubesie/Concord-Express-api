@@ -7,6 +7,7 @@ const express  = require('express');
 const router   = express.Router();
 const supabase = require('../lib/supabase');
 const { sendNotification } = require('../lib/notifications');
+const { extendOneYear } = require('../lib/driverSubscription');
 
 const TOKEN = process.env.INTERAC_INBOUND_TOKEN || '';
 
@@ -33,7 +34,26 @@ router.post('/inbound', async (req, res) => {
     const { data: bk } = await supabase.from('bookings')
       .select('id, passenger_id, status, interac_amount_cents, interac_paid_at')
       .eq('interac_reference', reference).maybeSingle();
-    if (!bk) { await done({ note: 'unknown_reference' }); return res.json({ matched: false, reason: 'unknown_reference', reference }); }
+    if (!bk) {
+      // Not a booking: maybe a driver's yearly subscription.
+      const { data: sp } = await supabase.from('driver_subscription_payments')
+        .select('id, user_id, status, total_cents, subtotal_cents').eq('interac_reference', reference).maybeSingle();
+      if (!sp) { await done({ note: 'unknown_reference' }); return res.json({ matched: false, reason: 'unknown_reference', reference }); }
+      if (sp.status === 'paid') { await done({ note: `already_paid subscription ${sp.id}` }); return res.json({ matched: true, already: true, reference }); }
+      if (amount_cents != null && amount_cents < sp.total_cents) {
+        await done({ note: `subscription short: got ${amount_cents}, owed ${sp.total_cents}` });
+        return res.json({ matched: false, reason: 'amount_short', reference });
+      }
+      const period_end = await extendOneYear(sp.user_id, sp.subtotal_cents);
+      await supabase.from('driver_subscription_payments').update({ status: 'paid', paid_at: new Date().toISOString(), period_end }).eq('id', sp.id);
+      await done({ matched: true, note: `driver subscription ${sp.id}` });
+      sendNotification({
+        userId: sp.user_id, category: 'payments', icon: '✅',
+        title: 'Abonnement conducteur payé · Driver subscription paid',
+        body: `${reference} · ${new Date(period_end).toISOString().slice(0, 10)}`, actionUrl: '/driver-subscription', relatedId: sp.id,
+      }).catch(() => {});
+      return res.json({ matched: true, subscription_id: sp.id, reference });
+    }
     if (bk.interac_paid_at) { await done({ booking_id: bk.id, note: 'already_paid' }); return res.json({ matched: true, already: true, reference }); }
     if (amount_cents != null && bk.interac_amount_cents != null && amount_cents < bk.interac_amount_cents) {
       await done({ booking_id: bk.id, note: `short: got ${amount_cents}, owed ${bk.interac_amount_cents}` });

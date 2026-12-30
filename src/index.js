@@ -93,6 +93,7 @@ loadRoute('/api/interac',       './routes/interac');
 app.use('/api/events', rateLimit({ windowMs: 60000, max: 60, message: { error: 'Too many requests' } }));
 loadRoute('/api/events',        './routes/events');
 loadRoute('/api/licensing',     './routes/licensing');
+loadRoute('/api/driver/subscription', './routes/subscription');
 // Live-trip share links: authenticated creation + public page/data (rate-limited).
 try {
   const track = require('./routes/track');
