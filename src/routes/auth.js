@@ -529,6 +529,7 @@ router.post('/set-admin-password', verifyAuth, async (req, res) => {
 module.exports = router;
 
 // POST /api/auth/extract-intent — Voice search intent extraction
+const { parseIntent, CITY_IDS } = require('../lib/intentParse');
 router.post('/extract-intent', async (req, res) => {
   const { text, userCity } = req.body;
   if (!text) return res.status(400).json({ error: 'text required' });
@@ -546,15 +547,17 @@ router.post('/extract-intent', async (req, res) => {
     const message = await client.messages.create({
       model:      'claude-haiku-4-5-20251001',
       max_tokens: 200,
-      system:     `You extract travel intent for a Canadian carpooling app. Today is ${todayName} ${todayStr}. Tomorrow is ${tomorrow}. User home city: ${userCity || 'ottawa'}. Cities: ottawa, toronto, kingston, cornwall, peterborough, montreal, quebec, chicoutimi, moncton, fredericton. Respond ONLY with JSON: {"from_city": string|null, "to_city": string|null, "date": "YYYY-MM-DD"|null, "seats": number|null, "priority": "time"|"price"|"comfort"|null}. RULES: "tomorrow" = ${tomorrow}. Day names = next occurrence. "today" = ${todayStr}. "2 seats"/"two people"/"two seats" = seats:2. "3 seats"/"three" = seats:3. cheapest/cheap/budget = price. fastest/early = time. best/comfortable = comfort. "the 6ix"/toronto/TO = toronto. MTL/montreal = montreal. YOW/ottawa = ottawa. ALWAYS extract seats when a number is mentioned. ALWAYS extract date when today/tomorrow/day name mentioned.`,
+      system:     `You extract travel intent for a Canadian carpooling app. Today is ${todayName} ${todayStr}. Tomorrow is ${tomorrow}. User home city: ${userCity || 'ottawa'}. City ids (use exactly these): ${CITY_IDS.join(', ')}. Respond ONLY with JSON: {"from_city": string|null, "to_city": string|null, "date": "YYYY-MM-DD"|null, "seats": number|null, "priority": "time"|"price"|"comfort"|null}. RULES: "tomorrow" = ${tomorrow}. Day names = next occurrence. "today" = ${todayStr}. "2 seats"/"two people"/"two seats" = seats:2. "3 seats"/"three" = seats:3. cheapest/cheap/budget = price. fastest/early = time. best/comfortable = comfort. "the 6ix"/toronto/TO = toronto. MTL/montreal = montreal. YOW/ottawa = ottawa. ALWAYS extract seats when a number is mentioned. ALWAYS extract date when today/tomorrow/day name mentioned.`,
       messages:   [{ role: 'user', content: text }],
     });
 
-    const raw    = message.content?.[0]?.text || '{}';
+    const raw    = message.content?.find(b => b.type === 'text')?.text || '{}';
     const clean  = raw.replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(clean);
-    res.json({ intent: parsed });
+    res.json({ intent: parsed, source: 'ai' });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to extract intent' });
+    // AI unavailable (e.g. no API credits) — never lose the search: parse it ourselves.
+    console.error('[extract-intent] AI failed, using parser:', err?.status || '', String(err?.message || err).slice(0, 160));
+    res.json({ intent: parseIntent(text, userCity), source: 'parser' });
   }
 });
