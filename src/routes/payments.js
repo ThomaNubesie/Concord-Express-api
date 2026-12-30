@@ -244,7 +244,7 @@ router.get('/payout-history', verifyAuth, async (req, res) => {
 router.get('/pending-trips', verifyAuth, async (req, res) => {
   try {
     const { data: trips, error } = await supabase.from('trips')
-      .select('id, from_city, to_city, departure_at, cash_only, bookings(id, passenger_id, fare_amount, seats, status, passenger:users!bookings_passenger_id_fkey(full_name))')
+      .select('id, from_city, to_city, departure_at, cash_only, bookings(id, passenger_id, fare_amount, seats, status, payment_provider, interac_paid_at, passenger:users!bookings_passenger_id_fkey(full_name))')
       .eq('driver_id', req.userId)
       .eq('status', 'completed')
       .is('payout_id', null)
@@ -259,7 +259,9 @@ router.get('/pending-trips', verifyAuth, async (req, res) => {
       // trips are payout-eligible.
       .filter(t => !t.cash_only)
       .map(t => {
-      const bookings = (t.bookings || []).filter(b => ['confirmed','completed'].includes(b.status));
+      // Unpaid Interac bookings aren't money the platform holds — never payout-eligible (security audit 2026-12-30)
+      const bookings = (t.bookings || []).filter(b => ['confirmed','completed'].includes(b.status)
+        && !(b.payment_provider === 'interac' && !b.interac_paid_at));
       const gross = bookings.reduce((s, b) => s + parseFloat(b.fare_amount || 0), 0);
       return {
         id: t.id, from_city: t.from_city, to_city: t.to_city,

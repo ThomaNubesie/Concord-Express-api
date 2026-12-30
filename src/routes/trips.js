@@ -798,7 +798,7 @@ router.post('/:id/complete', verifyAuth, async (req, res) => {
     // Get all confirmed bookings with payment intents
     const { data: bookings } = await supabase
       .from('bookings')
-      .select('id, stripe_payment_intent_id, fare_amount, seats, passenger_id')
+      .select('id, stripe_payment_intent_id, fare_amount, seats, passenger_id, payment_provider, interac_paid_at')
       .eq('trip_id', req.params.id)
       .in('status', ['active', 'confirmed']);
 
@@ -824,6 +824,10 @@ router.post('/:id/complete', verifyAuth, async (req, res) => {
         title: '🏁 Trip Completed',
         body: 'Your trip is complete. Payment has been processed. Thank you for riding with Concord!',
       });
+
+      // An Interac booking never paid doesn't count as a completed paid trip: no trip credit, no referral release
+      // (security audit 2026-12-30). The seat itself stays held until departure (owner's decision).
+      if (booking.payment_provider === 'interac' && !booking.interac_paid_at) continue;
 
       // Increment passenger total_trips and check referral release
       // (rpc builders have no .catch — that threw and aborted completion after the first passenger; audit 2026-12-30)
