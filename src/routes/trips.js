@@ -465,7 +465,7 @@ router.get('/:id', async (req, res) => {
       ), pickup_stops(*), dropoff_stops(*), break_stops(*),
       packages(id, package_type, size, sender_name, sender_phone, recipient_name, recipient_phone, pickup_area, delivery_area, status, price, is_fragile, notes),
       bookings(
-        id, status, seats, fare_amount, approval_status,
+        id, status, seats, fare_amount, approval_status, pickup_stop_id, dropoff_stop_id, checked_in_at,
         passenger:users!bookings_passenger_id_fkey(id, full_name, avatar_url, rating_as_passenger),
         pickup_stop:pickup_stops(area),
         dropoff_stop:dropoff_stops(area)
