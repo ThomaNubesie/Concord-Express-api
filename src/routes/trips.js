@@ -7,7 +7,7 @@ const { Notif, sendNotification } = require('../lib/notifications');
 const { formatTimeInZone } = require('../lib/timezone');
 
 // Route price bounds — synced with constants/cities.ts ROUTES array
-const { routeQuote } = require('../lib/routePricing');
+const { routeQuote, cityById } = require('../lib/routePricing');
 const { complianceOf, isEnforced, MIN_VEHICLE_YEAR } = require('../lib/driverCompliance');
 const { refundCharged } = require('../lib/refunds');
 
@@ -46,6 +46,18 @@ async function roleOn(tripId, bookingId, userId) {
   };
 }
 
+// UTC instant of local midnight for YYYY-MM-DD in a time zone.
+function zonedDayStart(ymd, tz) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return new Date(ymd);
+  const guess = Date.UTC(y, m - 1, d);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    .formatToParts(new Date(guess)).map(p => [p.type, p.value]));
+  const asLocal = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+  return new Date(guess - (asLocal - guess));
+}
+
 // GET /api/trips - Search with priority sorting
 router.get('/', async (req, res) => {
   try {
@@ -67,7 +79,7 @@ router.get('/', async (req, res) => {
       .select(`
         *,
         driver:users!trips_driver_id_fkey(
-          id, full_name, avatar_url,
+          id, full_name, avatar_url, email,
           rating_as_driver, total_trips_driver,
           is_verified,
           driver_profile:driver_profiles(
@@ -85,14 +97,17 @@ router.get('/', async (req, res) => {
       .eq('to_city', to_city.toLowerCase())
       .eq('status', 'upcoming')
       .gte('departure_at', new Date(Date.now() + 10 * 60000).toISOString())
-      .gte('seats_total', 1); // fetch all, filter by availability below
+      .gte('seats_total', 1) // fetch all, filter by availability below
+      .in('bookings.status', ['confirmed', 'active', 'pending'])  // only live bookings in the payload (perf audit)
+      .limit(300);
 
     // Date filter
     if (date) {
-      const start = new Date(date);
-      start.setHours(0, 0, 0, 0);
-      const end = new Date(date);
-      end.setHours(23, 59, 59, 999);
+      // The day in the departure city's time zone, not UTC (audit 2026-12-30: trips after 7 pm Eastern fell
+      // onto the next day). date = YYYY-MM-DD (a full ISO time also works: its first 10 chars are used).
+      const tz = cityById(from_city.toLowerCase())?.tz || 'America/Toronto';
+      const start = zonedDayStart(String(date).slice(0, 10), tz);
+      const end = new Date(start.getTime() + 24 * 3600 * 1000 - 1);
       query = query
         .gte('departure_at', start.toISOString())
         .lte('departure_at', end.toISOString());
@@ -147,6 +162,8 @@ router.get('/', async (req, res) => {
     // Paginate
     const start = (parseInt(page) - 1) * parseInt(limit);
     const paginated = filtered.slice(start, start + parseInt(limit));
+    // The driver's email was only needed to spot seeded drivers — never send it.
+    paginated.forEach(t => { if (t.driver) delete t.driver.email; });
 
     // Add metadata
     const withMeta = paginated.map(trip => ({

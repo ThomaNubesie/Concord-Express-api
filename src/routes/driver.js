@@ -167,12 +167,14 @@ router.get('/analytics', verifyAuth, async (req, res) => {
     const daily = Object.entries(dailyMap).map(([date, amount]) => ({ date, amount: +amount.toFixed(2) })).sort((a,b) => a.date.localeCompare(b.date));
 
     // Get ratings breakdown
-    const { data: ratings } = await supabase.from('ratings').select('stars').eq('rated_user_id', req.userId);
+    // Real column names are ratee_id / score (audit 2026-12-30: the old query always failed, so it showed 5.0)
+    const { data: ratingRows } = await supabase.from('ratings').select('score').eq('ratee_id', req.userId);
+    const ratings = (ratingRows || []).map(r => ({ stars: Number(r.score) }));
     const ratingBreakdown = [5,4,3,2,1].map(s => ({
       stars: s,
       count: (ratings || []).filter((r) => r.stars === s).length,
     }));
-    const avgRating = ratings?.length ? (ratings.reduce((s,r) => s+r.stars, 0) / ratings.length).toFixed(1) : '5.0';
+    const avgRating = ratings.length ? (ratings.reduce((s,r) => s+r.stars, 0) / ratings.length).toFixed(1) : null;
 
     // Get cancellation count
     const { count: cancelCount } = await supabase.from('trips').select('id', { count:'exact', head:true })
