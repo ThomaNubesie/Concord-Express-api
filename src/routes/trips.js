@@ -521,13 +521,26 @@ router.get('/:id/contacts', verifyAuth, async (req, res) => {
   }
 });
 
+// Card / Interac / Cash accepted on a trip. cash_only is kept for older app versions
+// (true only when cash is the sole method).
+function tripPayFields(methods, cashOnlyLegacy) {
+  let m = Array.isArray(methods) ? methods.filter(x => ['card', 'interac', 'cash'].includes(x)) : null;
+  if (!m || !m.length) m = cashOnlyLegacy ? ['cash'] : ['card'];
+  return {
+    accepts_card:    m.includes('card'),
+    accepts_interac: m.includes('interac'),
+    accepts_cash:    m.includes('cash'),
+    cash_only:       m.length === 1 && m[0] === 'cash',
+  };
+}
+
 // POST /api/trips
 router.post('/', verifyAuth, async (req, res) => {
   try {
     const { from_city, to_city, departure_at, seats_total, price_per_seat,
             pickup_stops, dropoff_stops, preferences = {}, notes, accepts_packages, package_types, max_package_kg,
             booking_type = 'direct',
-    cashOnly = false,
+    cashOnly = false, payment_methods,
             is_transit = false, is_recurring = false, recurring_days,
             // Per-trip vehicle snapshot — the car the driver chose for THIS trip.
             // Falls back to the driver's profile vehicle when omitted.
@@ -577,7 +590,7 @@ router.post('/', verifyAuth, async (req, res) => {
       pref_extra_stops: preferences.extraStops   ?? 'none',
       pref_children:    preferences.children     ?? 'welcome',
       pref_wait_mins:   [3, 5, 10].includes(preferences.waitMins) ? preferences.waitMins : 3,
-      cash_only:        cashOnly ?? false,
+      ...tripPayFields(payment_methods, cashOnly),
       pref_luggage:     Array.isArray(preferences.luggage) ? preferences.luggage : (preferences.luggage ? [preferences.luggage] : ['all']),
       vehicle_make:      vehicle_make      ?? null,
       vehicle_model:     vehicle_model     ?? null,
@@ -647,6 +660,10 @@ router.patch('/:id', verifyAuth, async (req, res) => {
     const updates = {};
     for (const field of allowedFields) {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
+    }
+    // Payment types can change only while nobody has booked (lockState 'unlocked').
+    if (lockState === 'unlocked' && Array.isArray(req.body.payment_methods)) {
+      Object.assign(updates, tripPayFields(req.body.payment_methods, false));
     }
     const { data: updated, error } = await supabase.from('trips')
       .update(updates).eq('id', req.params.id).select().single();

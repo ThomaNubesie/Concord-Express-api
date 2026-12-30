@@ -6,6 +6,15 @@ const { verifyAuth } = require('../middleware/auth');
 const { formatTimeInZone, formatDateTimeInZone } = require('../lib/timezone');
 const { Notif, sendNotification } = require('../lib/notifications');
 
+// Payment types the driver accepts on a trip. Older trips only have cash_only.
+function acceptedPayMethods(trip) {
+  const out = [];
+  if (trip.accepts_card    ?? !trip.cash_only) out.push('card');
+  if (trip.accepts_interac ?? false)           out.push('interac');
+  if (trip.accepts_cash    ?? !!trip.cash_only) out.push('cash');
+  return out.length ? out : ['card'];
+}
+
 const BOOKING_FEE  = 2.99;  // per seat, C$ — keep in sync with app constants/cities.ts
 const FEE_TAX_RATE = 0.13;  // HST on the booking fee (app constants/taxes.ts CA)
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -27,7 +36,7 @@ router.post('/', verifyAuth, async (req, res) => {
   try {
     const {
       trip_id, pickup_stop_id, dropoff_stop_id,
-      seats = 1, payment_method_id, credit_to_apply = 0,
+      seats = 1, payment_method_id, credit_to_apply = 0, pay_method: payMethodIn,
     } = req.body;
 
     if (!trip_id || !pickup_stop_id || !dropoff_stop_id) {
@@ -122,15 +131,25 @@ router.post('/', verifyAuth, async (req, res) => {
     //  • Web (Stripe Elements) passes none → create an UNCONFIRMED card PaymentIntent
     //    and return its client_secret so the browser confirms the card itself.
     // Cash trips charge only the booking fee; card trips charge the full amount.
-    const chargeCents  = trip.cash_only ? Math.round((bookingFee + taxAmount) * 100) : Math.round(totalAmount * 100);
+    // How this passenger pays, among the types the driver accepts on this trip.
+    //  card    → fare + fee + HST charged to the card; driver's share to their Stripe balance
+    //  interac → fare + fee + HST by e-Transfer to ConcordXpress; driver paid after the trip
+    //  cash    → fare in cash to the driver; fee + HST charged to the card
+    const accepts = acceptedPayMethods(trip);
+    const payMethod = payMethodIn || (payment_method_id === 'interac' ? 'interac' : (accepts.includes('card') ? 'card' : accepts[0]));
+    if (!accepts.includes(payMethod)) {
+      return res.status(400).json({ error: 'This payment method is not accepted on this trip.', code: 'pay_method_not_accepted' });
+    }
+    const isCashPay   = payMethod === 'cash';
+    const chargeCents  = isCashPay ? Math.round((bookingFee + taxAmount) * 100) : Math.round(totalAmount * 100);
     const captureMode  = 'automatic'; // debit the card directly — no escrow / hold
-    const paymentMeta  = { trip_id, passenger_id: req.userId, driver_id: trip.driver_id, ...(trip.cash_only ? { cash_only: 'true' } : {}) };
-    const transferData = (!trip.cash_only && driverProfile?.stripe_account_id)
+    const paymentMeta  = { trip_id, passenger_id: req.userId, driver_id: trip.driver_id, ...(isCashPay ? { cash_only: 'true' } : {}), pay_method: payMethod };
+    const transferData = (payMethod === 'card' && driverProfile?.stripe_account_id)
       ? { destination: driverProfile.stripe_account_id, amount: Math.round(fareAmount * 0.9 * 100) }
       : undefined;
 
     let paymentIntent, clientSecret = null, interac = null;
-    const isInterac = payment_method_id === 'interac';
+    const isInterac = payMethod === 'interac';
     if (isInterac) {
       // No Interac on generated (seed) trips: those are cancelled by the system and an
       // e-Transfer cannot be refunded automatically like a card.
@@ -198,6 +217,7 @@ router.post('/', verifyAuth, async (req, res) => {
         approval_status:          approvalStatus,
         stripe_payment_intent_id: paymentIntent ? paymentIntent.id : null,
         payment_provider:         isInterac ? 'interac' : undefined,
+        pay_method:               payMethod,
         interac_reference:        interac ? interac.reference : undefined,
         interac_amount_cents:     interac ? interac.amount_cents : undefined,
         agreement_signed_at:      new Date().toISOString(),
