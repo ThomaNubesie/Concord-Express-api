@@ -604,8 +604,8 @@ router.delete('/:id', verifyAuth, async (req, res) => {
       .select('*, bookings(id, status, passenger_id, stripe_payment_intent_id, total_amount)')
       .eq('id', req.params.id).eq('driver_id', req.userId).single();
     if (!trip) return res.status(404).json({ error: 'Trip not found' });
-    if (trip.status === 'completed') return res.status(400).json({ error: 'Cannot cancel a completed trip' });
-    const activeBookings = trip.bookings?.filter(b => ['confirmed','active'].includes(b.status)) ?? [];
+    if (trip.status !== 'upcoming') return res.status(400).json({ error: 'Only upcoming trips can be cancelled' });  // not active ones (audit 2026-12-30)
+    const activeBookings = trip.bookings?.filter(b => ['confirmed','active','pending'].includes(b.status)  /* pending requests were charged too */) ?? [];
     for (const booking of activeBookings) {
       // Really refund the passenger (audit 2026-12-30: this only wrote refund_amount, no money moved).
       let refunded = 0;
@@ -1195,7 +1195,7 @@ router.post('/:id/cancel', verifyAuth, async (req, res) => {
     }
 
     // Refund and notify all confirmed passengers
-    const confirmedBookings = (trip.bookings || []).filter(b => ['confirmed','active'].includes(b.status));
+    const confirmedBookings = (trip.bookings || []).filter(b => ['confirmed','active','pending'].includes(b.status)  /* pending requests were charged too */);
 
     // Cancel the trip
     await supabase.from('trips').update({

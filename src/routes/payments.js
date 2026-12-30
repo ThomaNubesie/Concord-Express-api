@@ -207,6 +207,11 @@ router.post('/payout-request', verifyAuth, async (req, res) => {
 
     const { data: payout, error } = await supabase.from('payout_history').insert(payoutRecord).select().single();
     if (error) throw error;
+    // Mark the trips as paid out so they stop being offered again (audit 2026-12-30). Only this driver's, only unpaid ones.
+    if (payoutRecord.trip_ids.length) {
+      await supabase.from('trips').update({ payout_id: payout.id })
+        .in('id', payoutRecord.trip_ids).eq('driver_id', req.userId).is('payout_id', null);
+    }
 
     if (payoutRecord.status === 'processing') {
       await supabase.from('driver_profiles').update({

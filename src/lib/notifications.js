@@ -339,7 +339,7 @@ const Notif = {
       category:  'trips',
       icon:      '⏳',
       title:     `Request sent · Demande envoyée`,
-      body:      `${driverName} will accept or decline your request for ${fromCity} → ${toCity} on ${date} at ${time}. Your card is only held until then. · ${driverName} acceptera ou refusera votre demande ; votre carte est seulement retenue d’ici là.`,
+      body:      `${driverName} will accept or decline your request for ${fromCity} → ${toCity} on ${date} at ${time}. If it's declined you're refunded in full. · ${driverName} acceptera ou refusera votre demande ; si elle est refusée, vous êtes remboursé en entier.`,
       actionUrl: '/passenger/home',
     }),
 

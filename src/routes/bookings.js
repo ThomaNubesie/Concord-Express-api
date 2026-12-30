@@ -469,8 +469,13 @@ router.delete('/:id', verifyAuth, async (req, res) => {
     }
 
     // Issue refund if applicable — capped at what the card was really charged
+    const viaInterac = !booking.stripe_payment_intent_id && booking.payment_provider === 'interac';
     if (refundAmount > 0 && booking.stripe_payment_intent_id) {
       refundAmount = await refundCharged(booking.stripe_payment_intent_id, refundAmount);
+    } else if (!booking.stripe_payment_intent_id) {
+      // Nothing was charged by card: only a received Interac payment can be refunded, and it goes back by hand
+      // (audit 2026-12-30: unpaid Interac / cash bookings were told a card refund was coming).
+      if (!(viaInterac && booking.interac_paid_at)) refundAmount = 0;
     }
 
     // Update booking
@@ -514,9 +519,12 @@ router.delete('/:id', verifyAuth, async (req, res) => {
       success:       true,
       refund_amount: refundAmount,
       refund_pct:    refundPct,
+      refund_method: refundAmount > 0 ? (viaInterac ? 'interac' : 'card') : null,
       message:       refundAmount > 0
-        ? `Refund of C$${refundAmount.toFixed(2)} (${refundPct}%) will appear in 3–5 business days.`
-        : 'No refund applies for late cancellations.',
+        ? (viaInterac
+            ? `Your refund of C$${refundAmount.toFixed(2)} (${refundPct}%) will be sent back by Interac e-Transfer. · Votre remboursement de ${refundAmount.toFixed(2)} $ (${refundPct} %) vous sera renvoyé par virement Interac.`
+            : `Refund of C$${refundAmount.toFixed(2)} (${refundPct}%) will appear on your card in 3–5 business days. · Remboursement de ${refundAmount.toFixed(2)} $ (${refundPct} %) sur votre carte d’ici 3 à 5 jours ouvrables.`)
+        : 'No refund applies. · Aucun remboursement ne s’applique.',
     });
   } catch (err) {
     console.error('[Bookings] cancel error:', err);
@@ -754,14 +762,11 @@ router.post('/:id/no-show-refund', verifyAuth, async (req, res) => {
       return res.status(400).json({ error: 'Trip was not no-show cancelled' });
     }
 
-    const refundAmount = parseFloat(booking.total_amount || booking.fare_amount || 0);
-    if (refundAmount > 0 && booking.stripe_payment_intent_id) {
-      try {
-        await stripe.refunds.create({
-          payment_intent: booking.stripe_payment_intent_id,
-          amount:         Math.round(refundAmount * 100),
-        });
-      } catch (e) { console.error('[no-show-refund stripe]', e.message); }
+    // Refund what was really charged, and record only what was really refunded (audit 2026-12-30)
+    let refundAmount = 0;
+    if (booking.stripe_payment_intent_id) {
+      try { refundAmount = await refundCharged(booking.stripe_payment_intent_id, null); }
+      catch (e) { console.error('[no-show-refund stripe]', e.message); return res.status(502).json({ error: 'Refund failed, please contact support · Échec du remboursement, contactez le soutien' }); }
     }
 
     await supabase.from('bookings').update({
