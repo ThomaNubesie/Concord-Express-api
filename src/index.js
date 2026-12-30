@@ -108,11 +108,8 @@ loadRoute('/api/ratings',       './routes/ratings');
 loadRoute('/api/disputes',      './routes/disputes');
 loadRoute('/api/notifications', './routes/notifications');
 loadRoute('/api/driver',        './routes/driver');
-{ // Driver document review (admins only) — page + API
-  const adminDocs = require('./routes/adminDocs');
-  app.use('/api/admin/driver-docs', rateLimit({ windowMs: 60000, max: 120, message: { error: 'Too many requests' } }), adminDocs.api);
-  app.use('/admin', rateLimit({ windowMs: 60000, max: 60, message: { error: 'Too many requests' } }), adminDocs.page);
-}
+// Driver document review (admins only), used by the web admin
+app.use('/api/admin/driver-docs', rateLimit({ windowMs: 60000, max: 120, message: { error: 'Too many requests' } }), require('./routes/adminDocs').api);
 loadRoute('/api/packages',      './routes/packages');
 loadRoute('/api/assistant',     './routes/assistant');
 loadRoute('/api/loyalty',         './routes/loyalty');
