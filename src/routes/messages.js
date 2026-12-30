@@ -33,6 +33,9 @@ async function translateMessage(text, toLang) {
   }
 }
 
+// Group trip chat + reactions (must be mounted before the /:bookingId routes).
+require('./chatGroup').mount(router, translateMessage);
+
 // ── GET /api/messages/:bookingId ──────────────────────────────────────────────
 router.get('/:bookingId', verifyAuth, async (req, res) => {
   try {
@@ -53,7 +56,7 @@ router.get('/:bookingId', verifyAuth, async (req, res) => {
 
     let query = supabase
       .from('messages')
-      .select('*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url)')
+      .select('*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url), reactions:message_reactions(user_id, emoji)')
       .eq('booking_id', bookingId)
       .order('created_at', { ascending: true })
       .limit(parseInt(limit));
