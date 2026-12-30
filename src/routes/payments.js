@@ -173,14 +173,20 @@ router.post('/payout-request', verifyAuth, async (req, res) => {
   try {
     // Security audit 2026-12-30: the amount and destination used to come from the client. Now: drivers only,
     // payouts only to the destination on file, manual methods go to review and never touch balances.
-    const { method, trip_ids } = req.body;
+    const { trip_ids } = req.body;
+    let method = req.body.method;
     const amount = Math.round(Number(req.body.amount) * 100) / 100;
     if (!Number.isFinite(amount) || amount <= 0 || amount > 5000) return res.status(400).json({ error: 'Invalid amount' });
 
     const { data: profile } = await supabase.from('driver_profiles')
-      .select('stripe_account_id, pending_balance, total_paid_out, interac_contact, flutterwave_phone')
+      .select('stripe_account_id, pending_balance, total_paid_out, interac_contact, interac_email, flutterwave_phone, payout_method')
       .eq('user_id', req.userId).maybeSingle();
     if (!profile) return res.status(403).json({ error: 'Drivers only' });
+    // The app always asked for 'stripe'/'instant'; drivers set up for Interac or mobile money were refused (audit 2026-12-30).
+    // Without a Stripe account, pay out the way the driver chose in Payout settings.
+    if ((method === 'stripe' || method === 'instant' || !method) && !profile.stripe_account_id
+        && ['interac', 'flutterwave'].includes(profile.payout_method)) method = profile.payout_method;
+    if (!profile.interac_contact && profile.interac_email) profile.interac_contact = profile.interac_email;
 
     let payoutRecord = { driver_id: req.userId, amount, method, trip_ids: Array.isArray(trip_ids) ? trip_ids.slice(0, 200) : [], status: 'pending' };
 
