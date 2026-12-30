@@ -167,17 +167,22 @@ router.post('/payout', verifyAuth, async (req, res) => {
 // POST /api/payments/payout-request — unified payout (Stripe/Interac/Flutterwave)
 router.post('/payout-request', verifyAuth, async (req, res) => {
   try {
-    const { amount, method, trip_ids, interac_email, flutterwave_phone } = req.body;
-    if (!amount || amount <= 0) return res.status(400).json({ error: 'Invalid amount' });
+    // Security audit 2026-12-30: the amount and destination used to come from the client. Now: drivers only,
+    // payouts only to the destination on file, manual methods go to review and never touch balances.
+    const { method, trip_ids } = req.body;
+    const amount = Math.round(Number(req.body.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 5000) return res.status(400).json({ error: 'Invalid amount' });
 
     const { data: profile } = await supabase.from('driver_profiles')
-      .select('stripe_account_id, pending_balance, total_paid_out, interac_contact')
-      .eq('user_id', req.userId).single();
+      .select('stripe_account_id, pending_balance, total_paid_out, interac_contact, flutterwave_phone')
+      .eq('user_id', req.userId).maybeSingle();
+    if (!profile) return res.status(403).json({ error: 'Drivers only' });
 
-    let payoutRecord = { driver_id: req.userId, amount, method, trip_ids: trip_ids || [], status: 'pending' };
+    let payoutRecord = { driver_id: req.userId, amount, method, trip_ids: Array.isArray(trip_ids) ? trip_ids.slice(0, 200) : [], status: 'pending' };
 
     if (method === 'stripe' || method === 'instant') {
-      if (!profile?.stripe_account_id) return res.status(400).json({ error: 'No Stripe account connected. Set up in profile.' });
+      if (!profile.stripe_account_id) return res.status(400).json({ error: 'No Stripe account connected. Set up in profile.' });
+      // Stripe only pays out what is really in the driver's connected balance.
       const payout = await stripe.payouts.create(
         { amount: Math.round(amount * 100), currency: 'cad', metadata: { driver_id: req.userId } },
         { stripeAccount: profile.stripe_account_id }
@@ -185,32 +190,29 @@ router.post('/payout-request', verifyAuth, async (req, res) => {
       payoutRecord.stripe_payout_id = payout.id;
       payoutRecord.status = 'processing';
     } else if (method === 'interac') {
-      const email = interac_email || profile?.interac_contact;
-      if (!email) return res.status(400).json({ error: 'No Interac email on file' });
-      payoutRecord.notes = `Interac e-Transfer to ${email}`;
-      payoutRecord.status = 'pending_manual';
-      // Notify admin
-      console.log(`[payout] Interac request: C$${amount} to ${email} for driver ${req.userId}`);
+      if (!profile.interac_contact) return res.status(400).json({ error: 'Add your Interac email in Payout settings first' });
+      payoutRecord.notes = 'Interac e-Transfer to the address on file — verify earnings before sending';
+      payoutRecord.status = 'pending_review';
     } else if (method === 'flutterwave') {
-      const phone = flutterwave_phone;
-      if (!phone) return res.status(400).json({ error: 'Phone number required for Flutterwave' });
-      payoutRecord.notes = `Flutterwave mobile money to ${phone}`;
-      payoutRecord.status = 'pending_manual';
-      console.log(`[payout] Flutterwave request: C$${amount} to ${phone} for driver ${req.userId}`);
+      if (!profile.flutterwave_phone) return res.status(400).json({ error: 'Add your mobile money number in Payout settings first' });
+      payoutRecord.notes = 'Mobile money to the number on file — verify earnings before sending';
+      payoutRecord.status = 'pending_review';
+    } else {
+      return res.status(400).json({ error: 'Unknown payout method' });
     }
 
-    // Save payout record
     const { data: payout, error } = await supabase.from('payout_history').insert(payoutRecord).select().single();
     if (error) throw error;
 
-    // Update driver balance
-    await supabase.from('driver_profiles').update({
-      pending_balance: Math.max(0, (profile?.pending_balance || 0) - amount),
-      total_paid_out: (profile?.total_paid_out || 0) + amount,
-    }).eq('user_id', req.userId);
+    if (payoutRecord.status === 'processing') {
+      await supabase.from('driver_profiles').update({
+        pending_balance: Math.max(0, (profile.pending_balance || 0) - amount),
+        total_paid_out: (profile.total_paid_out || 0) + amount,
+      }).eq('user_id', req.userId);
+    }
 
     res.json({ success: true, payout });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { console.error('[payout]', err.message); res.status(500).json({ error: 'Payout failed' }); }
 });
 
 // GET /api/payments/payout-history — get driver payout history
@@ -257,37 +259,9 @@ router.get('/pending-trips', verifyAuth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// POST /api/payments/package-charge — Charge passenger for package delivery
-router.post('/package-charge', verifyAuth, async (req, res) => {
-  try {
-    const { payment_method_id, amount_cad, trip_id, package_type } = req.body;
-    if (!payment_method_id || !amount_cad || !trip_id || !package_type) {
-      return res.status(400).json({ error: 'payment_method_id, amount_cad, trip_id and package_type are required' });
-    }
-
-    const customerId = await getOrCreateStripeCustomer(req.userId);
-
-    const intent = await stripe.paymentIntents.create({
-      amount:   Math.round(amount_cad * 100),
-      currency: 'cad',
-      customer: customerId,
-      payment_method: payment_method_id,
-      confirm: true,
-      automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
-      description: `ConcordXpress package delivery — ${package_type}`,
-      metadata: { user_id: req.userId, trip_id, package_type },
-    });
-
-    if (!['succeeded','processing'].includes(intent.status)) {
-      return res.status(400).json({ error: 'Payment failed.' });
-    }
-
-    res.json({ success: true, payment_intent_id: intent.id });
-  } catch (err) {
-    console.error('[PackageCharge]', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
+// POST /api/payments/package-charge — retired (security audit 2026-12-30): it charged whatever amount the client
+// sent and nothing used it. Packages are charged in POST /api/packages with a server-computed price.
+router.post('/package-charge', verifyAuth, (req, res) => res.status(410).json({ error: 'Retired' }));
 
 // Stripe Identity says the face scan + ID matched: record it on the user and the driver profile.
 async function markIdentityVerified(userId) {

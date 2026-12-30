@@ -31,7 +31,6 @@ router.post('/', verifyAuth, async (req, res) => {
             sender_name, sender_phone, recipient_name, recipient_phone,
             notes, payment_method_id, price: clientPrice, cash_only, app_cut } = req.body;
 
-    console.log('[Packages] body:', JSON.stringify({ trip_id, package_type, payment_method_id, clientPrice, cash_only, app_cut }));
 
     if (!trip_id || !package_type) return res.status(400).json({ error: 'trip_id and package_type required' });
 
@@ -47,30 +46,36 @@ router.post('/', verifyAuth, async (req, res) => {
     const distKm    = DISTANCES[routeKey] || 300;
     const bucket    = distKm <= 100 ? 'short' : distKm <= 350 ? 'medium' : 'long';
     const typePrices = PRICES[package_type] || PRICES.small_box;
-    const price     = clientPrice || typePrices[bucket];
+    // Never trust the client's price (security audit 2026-12-30). The app may send a multi-item total; accept it
+    // only between one item of this type and 20 of the most expensive item, otherwise use the server price.
+    const minPrice  = typePrices[bucket];
+    const maxPrice  = PRICES.heavy[bucket] * 20 * 1.15;
+    const cp        = Number(clientPrice);
+    const price     = Number.isFinite(cp) && cp >= minPrice && cp <= maxPrice ? Math.round(cp * 100) / 100 : minPrice;
 
-    const isCash = cash_only || trip.cash_only;
-    // Cash: charge 25% (app cut) upfront; Card: charge full price
-    const chargeAmount = isCash ? (app_cut || Math.round(price * 0.25 * 100) / 100) : price;
+    const isCash = !!(cash_only || trip.cash_only);
+    // Cash: charge 25% (app cut) upfront; Card: charge full price. Both computed here, never taken from the client.
+    const chargeAmount = isCash ? Math.round(price * 0.25 * 100) / 100 : price;
+    if (chargeAmount > 0 && !payment_method_id) return res.status(400).json({ error: 'Add a payment card to send a package · Ajoutez une carte pour envoyer un colis' });
 
     let stripeIntentId = null;
     if (payment_method_id && chargeAmount > 0) {
       try {
         const { data: user } = await supabase
           .from('users').select('stripe_customer_id').eq('id', req.userId).single();
-        console.log('[Packages] Stripe charge:', { chargeAmount, payment_method_id, customer: user?.stripe_customer_id });
         const intent = await stripe.paymentIntents.create({
           amount: Math.round(chargeAmount * 100), currency: 'cad',
           customer: user?.stripe_customer_id,
           payment_method: payment_method_id,
           confirm: true,
-          capture_method: 'manual',
+          // Charged now (was a manual hold that nobody ever captured, so it lapsed and the driver was never paid).
           return_url: 'concordxpress://payment-complete',
+          metadata: { kind: 'package', trip_id, sender_id: req.userId },
         });
         stripeIntentId = intent.id;
       } catch (stripeErr) {
         console.error('[Packages] Stripe error:', stripeErr.message);
-        return res.status(400).json({ error: 'Payment failed: ' + stripeErr.message });
+        return res.status(400).json({ error: 'Payment failed · Paiement refusé' });
       }
     }
 
@@ -92,7 +97,7 @@ router.post('/', verifyAuth, async (req, res) => {
       stripe_payment_intent_id: stripeIntentId,
     }).select().single();
 
-    if (error) return res.status(500).json({ error: 'Failed to create package: ' + error.message });
+    if (error) { console.error('[Packages] insert', error.message); return res.status(500).json({ error: 'Failed to create package' }); }
 
     // Notify driver
     const { data: driver } = await supabase.from('users')
@@ -110,7 +115,7 @@ router.post('/', verifyAuth, async (req, res) => {
     res.status(201).json({ package: data });
   } catch (err) {
     console.error('[Packages] error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to create package' });
   }
 });
 
@@ -127,6 +132,8 @@ router.get('/mine', verifyAuth, async (req, res) => {
 
 // GET /api/packages/trip/:tripId — driver sees packages on their trip
 router.get('/trip/:tripId', verifyAuth, async (req, res) => {
+  const { data: trip } = await supabase.from('trips').select('driver_id').eq('id', req.params.tripId).single();
+  if (!trip || trip.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
   const { data, error } = await supabase
     .from('packages')
     .select('*, sender:users!packages_sender_id_fkey(id, full_name, avatar_url)')
@@ -139,10 +146,17 @@ router.get('/trip/:tripId', verifyAuth, async (req, res) => {
 // PATCH /api/packages/:id/confirm — confirm delivery
 router.patch('/:id/confirm', verifyAuth, async (req, res) => {
   const { data: pkg } = await supabase
-    .from('packages').select('stripe_payment_intent_id').eq('id', req.params.id).single();
+    .from('packages').select('stripe_payment_intent_id, sender_id, status, trip:trips(driver_id)').eq('id', req.params.id).single();
   if (!pkg) return res.status(404).json({ error: 'Package not found' });
+  // Only the sender or the trip's driver can confirm delivery (security audit 2026-12-30).
+  if (pkg.sender_id !== req.userId && pkg.trip?.driver_id !== req.userId) return res.status(403).json({ error: 'Not your package' });
+  if (pkg.status === 'cancelled') return res.status(400).json({ error: 'Package was cancelled' });
   if (pkg.stripe_payment_intent_id) {
-    await stripe.paymentIntents.capture(pkg.stripe_payment_intent_id);
+    // Older packages were held, not charged: capture those; newer ones are already charged.
+    try {
+      const pi = await stripe.paymentIntents.retrieve(pkg.stripe_payment_intent_id);
+      if (pi.status === 'requires_capture') await stripe.paymentIntents.capture(pi.id);
+    } catch (e) { console.error('[Packages] capture', e.message); }
   }
   await supabase.from('packages')
     .update({ status: 'delivered', delivery_confirmed_at: new Date().toISOString() })

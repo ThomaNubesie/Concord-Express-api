@@ -2,6 +2,8 @@ const express    = require('express');
 // Flutterwave currency per country and CAD→currency rates (shared by checkout and verification).
 const COUNTRY_CURRENCY_MAP = { SN:'XOF', CI:'XOF', GH:'GHS', NG:'NGN', CM:'XAF', KE:'KES', RW:'RWF', MA:'MAD' };
 const RATES = { XOF:447, GHS:11.2, NGN:1148, XAF:447, KES:97, RWF:1040, MAD:7.4, USD:0.74 };
+const { refundCharged } = require('../lib/refunds');
+
 const router     = express.Router();
 const supabase   = require('../lib/supabase');
 const { allowedCredit, consumeCredit } = require('../lib/credits');
@@ -65,6 +67,10 @@ router.post('/', verifyAuth, async (req, res) => {
       return res.status(400).json({ error: 'Booking closed — trip departs in less than 15 minutes' });
     }
 
+    // Seats must be a whole number 1–8 (audit 2026-12-30: 0 or negative seats made free bookings and freed seats)
+    if (!Number.isInteger(Number(seats)) || Number(seats) < 1 || Number(seats) > 8) {
+      return res.status(400).json({ error: 'Invalid number of seats' });
+    }
     // Check seats available
     const seatsAvailable = trip.seats_total - trip.seats_booked;
     if (seatsAvailable < seats) {
@@ -149,7 +155,7 @@ router.post('/', verifyAuth, async (req, res) => {
     const captureMode  = 'automatic'; // debit the card directly — no escrow / hold
     const paymentMeta  = { trip_id, passenger_id: req.userId, driver_id: trip.driver_id, ...(isCashPay ? { cash_only: 'true' } : {}), pay_method: payMethod };
     const transferData = (payMethod === 'card' && driverProfile?.stripe_account_id)
-      ? { destination: driverProfile.stripe_account_id, amount: Math.round(fareAmount * 0.9 * 100) }
+      ? { destination: driverProfile.stripe_account_id, amount: Math.min(Math.round(fareAmount * 0.9 * 100), Math.round(totalAmount * 100)) }
       : undefined;
 
     let paymentIntent, clientSecret = null, interac = null;
@@ -464,12 +470,9 @@ router.delete('/:id', verifyAuth, async (req, res) => {
       refundAmount = booking.fare_amount * 0.50;
     }
 
-    // Issue refund if applicable
+    // Issue refund if applicable — capped at what the card was really charged
     if (refundAmount > 0 && booking.stripe_payment_intent_id) {
-      await stripe.refunds.create({
-        payment_intent: booking.stripe_payment_intent_id,
-        amount:         Math.round(refundAmount * 100),
-      });
+      refundAmount = await refundCharged(booking.stripe_payment_intent_id, refundAmount);
     }
 
     // Update booking
@@ -487,9 +490,7 @@ router.delete('/:id', verifyAuth, async (req, res) => {
 
     // Only decrement seats and increment cancellation count for confirmed bookings
     if (!isPendingApproval) {
-      await supabase.from('trips')
-        .update({ seats_booked: supabase.rpc('decrement', { x: booking.seats }) })
-        .eq('id', booking.trip_id);
+      await supabase.rpc('increment_seats_booked', { trip_id: booking.trip_id, seats: -Number(booking.seats || 0) });
       // Increment passenger cancellation count
       const { data: pax } = await supabase.from('users').select('cancellations_as_passenger').eq('id', req.userId).single();
       await supabase.from('users').update({ cancellations_as_passenger: (pax?.cancellations_as_passenger || 0) + 1 }).eq('id', req.userId);
@@ -598,6 +599,7 @@ router.post('/init-flutterwave', verifyAuth, async (req, res) => {
     if (minsUntil < 10) return res.status(400).json({ error: 'Booking closed' });
 
     const seatsAvailable = trip.seats_total - trip.seats_booked;
+    if (!Number.isInteger(Number(seats)) || Number(seats) < 1 || Number(seats) > 8) return res.status(400).json({ error: 'Invalid number of seats' });
     if (seatsAvailable < seats) return res.status(400).json({ error: `Only ${seatsAvailable} seats available` });
     if (trip.driver_id === req.userId) return res.status(400).json({ error: 'Cannot book your own trip' });
 
@@ -833,10 +835,19 @@ router.post('/:id/approve', verifyAuth, async (req, res) => {
 
     if (error || !booking) return res.status(404).json({ error: 'Booking not found' });
     if (booking.trip?.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
+    if (booking.approval_status !== 'pending' || booking.status === 'cancelled') return res.status(400).json({ error: 'This request was already answered' });
 
-    await supabase.from('bookings')
+    // Room left? (Audit 2026-12-30: approvals never counted seats, so approval trips could be overbooked.)
+    const { data: t } = await supabase.from('trips').select('seats_total, seats_booked').eq('id', booking.trip_id).single();
+    if (t && (t.seats_booked || 0) + Number(booking.seats || 0) > (t.seats_total || 0)) {
+      return res.status(409).json({ error: 'Not enough seats left to approve this request · Plus assez de places pour accepter cette demande' });
+    }
+    // Conditional update so a double tap can't approve (and count seats) twice.
+    const { data: approved } = await supabase.from('bookings')
       .update({ approval_status: 'approved', status: 'confirmed' })
-      .eq('id', req.params.id);
+      .eq('id', req.params.id).eq('approval_status', 'pending').select('id');
+    if (!approved?.length) return res.status(409).json({ error: 'This request was already answered' });
+    await supabase.rpc('increment_seats_booked', { trip_id: booking.trip_id, seats: Number(booking.seats || 0) });
 
     // Get driver name and trip details for notification
     const { data: tripDetails } = await supabase
@@ -887,8 +898,10 @@ router.post('/:id/decline', verifyAuth, async (req, res) => {
     if (error || !booking) return res.status(404).json({ error: 'Booking not found' });
     if (booking.trip?.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
 
-    // Update booking status
-    await supabase.from('bookings')
+    if (booking.approval_status !== 'pending') return res.status(400).json({ error: 'This request was already answered' });
+    // Update booking status (a pending request never took a seat, so there is nothing to free).
+    // (Audit 2026-12-30: this used supabase.raw, which doesn't exist, so it crashed before the refund.)
+    const { data: declined } = await supabase.from('bookings')
       .update({ 
         approval_status: 'declined', 
         status: 'cancelled',
@@ -896,12 +909,8 @@ router.post('/:id/decline', verifyAuth, async (req, res) => {
         cancel_by: 'driver',
         cancelled_at: new Date().toISOString(),
       })
-      .eq('id', req.params.id);
-
-    // Free up the seats
-    await supabase.from('trips')
-      .update({ seats_booked: supabase.raw('seats_booked - ' + booking.seats) })
-      .eq('id', booking.trip_id);
+      .eq('id', req.params.id).eq('approval_status', 'pending').select('id');
+    if (!declined?.length) return res.status(409).json({ error: 'This request was already answered' });
 
     // Send reason as a chat message
     if (reason) {
@@ -926,14 +935,12 @@ router.post('/:id/decline', verifyAuth, async (req, res) => {
     });
 
     // Process refund if payment was captured
-    if (booking.stripe_payment_intent_id && booking.total_amount > 0) {
+    if (booking.stripe_payment_intent_id) {
       try {
-        const stripe = require('../lib/stripe');
-        await stripe.refunds.create({
-          payment_intent: booking.stripe_payment_intent_id,
-        });
+        const refunded = await refundCharged(booking.stripe_payment_intent_id, null);
+        await supabase.from('bookings').update({ refund_amount: refunded, refund_pct: 100 }).eq('id', booking.id);
       } catch (e) {
-        console.log('[Stripe] Refund failed:', e.message);
+        console.error('[Stripe] Refund failed:', e.message);
       }
     }
 

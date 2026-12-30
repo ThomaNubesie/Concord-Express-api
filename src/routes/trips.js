@@ -9,6 +9,7 @@ const { formatTimeInZone } = require('../lib/timezone');
 // Route price bounds — synced with constants/cities.ts ROUTES array
 const { routeQuote } = require('../lib/routePricing');
 const { complianceOf, isEnforced, MIN_VEHICLE_YEAR } = require('../lib/driverCompliance');
+const { refundCharged } = require('../lib/refunds');
 
 
 function getTripAvailability(trip) {
@@ -558,10 +559,18 @@ router.delete('/:id', verifyAuth, async (req, res) => {
     if (trip.status === 'completed') return res.status(400).json({ error: 'Cannot cancel a completed trip' });
     const activeBookings = trip.bookings?.filter(b => ['confirmed','active'].includes(b.status)) ?? [];
     for (const booking of activeBookings) {
+      // Really refund the passenger (audit 2026-12-30: this only wrote refund_amount, no money moved).
+      let refunded = 0;
+      try { refunded = await refundCharged(booking.stripe_payment_intent_id, null); } catch (e) { console.error('[trip cancel] refund', e.message); }
       await supabase.from('bookings').update({
         status: 'cancelled', cancelled_at: new Date().toISOString(),
-        cancel_by: 'driver', refund_amount: booking.total_amount, refund_pct: 100,
+        cancel_by: 'driver', refund_amount: refunded, refund_pct: 100,
       }).eq('id', booking.id);
+      sendNotification({ userId: booking.passenger_id, category: 'cancel', icon: '❌', isUrgent: true,
+        title: 'Trip cancelled · Trajet annulé',
+        body: refunded > 0 ? `The driver cancelled. C$${refunded.toFixed(2)} is refunded to your card. · Le conducteur a annulé. ${refunded.toFixed(2)} $ remboursés sur votre carte.`
+                           : 'The driver cancelled this trip. · Le conducteur a annulé ce trajet.',
+        relatedId: req.params.id }).catch(() => {});
     }
     await supabase.from('trips').update({ status: 'cancelled' }).eq('id', req.params.id);
     res.json({ success: true, refunds_issued: activeBookings.length });
@@ -1055,7 +1064,7 @@ router.post('/:id/cancel', verifyAuth, async (req, res) => {
     // Get trip with bookings
     const { data: trip, error: tripErr } = await supabase
       .from('trips')
-      .select('*, bookings(id, passenger_id, status, fare_amount, seats)')
+      .select('*, bookings(id, passenger_id, status, fare_amount, seats, stripe_payment_intent_id)')
       .eq('id', id)
       .eq('driver_id', req.userId)
       .single();
@@ -1104,7 +1113,10 @@ router.post('/:id/cancel', verifyAuth, async (req, res) => {
 
     for (const booking of confirmedBookings) {
       // Cancel booking
-      await supabase.from('bookings').update({ status: 'cancelled', cancellation_reason: 'driver_cancelled' }).eq('id', booking.id);
+      let refunded = 0;
+      try { refunded = await refundCharged(booking.stripe_payment_intent_id, null); } catch (e) { console.error('[trip cancel] refund', e.message); }
+      await supabase.from('bookings').update({ status: 'cancelled', cancellation_reason: 'driver_cancelled', cancel_by: 'driver',
+        cancelled_at: new Date().toISOString(), refund_amount: refunded, refund_pct: 100 }).eq('id', booking.id);
 
       // Find alternative trips on same route
       const { data: altTrips } = await supabase

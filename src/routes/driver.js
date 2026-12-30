@@ -69,40 +69,10 @@ router.post('/vehicle', verifyAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-// POST /api/driver/fee — record driver fee payment
-router.post('/fee', verifyAuth, async (req, res) => {
-  const { payment_intent_id, amount } = req.body;
-  try {
-    // Check founding member count
-    const { data: config } = await supabase
-      .from('app_config').select('value').eq('key', 'founding_driver_count').single();
-    const count = parseInt(config?.value || '0');
-    const isFounder = count < 100;
-    const now = new Date();
-    const expires = new Date(now);
-    expires.setFullYear(expires.getFullYear() + 1);
-
-    const { error } = await supabase.from('driver_profiles').upsert({
-      user_id:            req.userId,
-      fee_paid:           true,
-      fee_paid_at:        now.toISOString(),
-      fee_expires_at:     expires.toISOString(),
-      fee_amount:         amount,
-      is_founding_member: isFounder,
-      driver_status:      'pending',
-    }, { onConflict: 'user_id' });
-    if (error) return res.status(500).json({ error: 'Failed to record fee' });
-
-    // Increment founding count if founder
-    if (isFounder) {
-      await supabase.from('app_config')
-        .update({ value: String(count + 1) })
-        .eq('key', 'founding_driver_count');
-    }
-    res.json({ success: true, is_founding_member: isFounder, founding_count: count + 1 });
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to process fee' });
-  }
+// POST /api/driver/fee — retired (security audit 2026-12-30): it marked the caller paid for a year without
+// charging anything. The yearly subscription is bought through /api/driver/subscription.
+router.post('/fee', verifyAuth, (req, res) => {
+  res.status(410).json({ code: 'UPDATE_APP', error: 'Please update ConcordXpress to renew your driver subscription. · Mettez à jour ConcordXpress pour renouveler votre abonnement conducteur.' });
 });
 
 // GET /api/driver/passenger-count — get current free passenger count
