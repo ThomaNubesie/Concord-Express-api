@@ -11,6 +11,7 @@ const ALLOWED = new Set([
   'dc_open', 'dc_step_open', 'dc_step_done', 'dc_later', 'dc_start_driving',
   'search_done', 'booking_started', 'booking_paid', 'booking_failed',
   'trip_started', 'trip_arrived', 'nav_reroute', 'trip_share_link', 'trip_tracking_mode', 'mode_switch', 'chat_open', 'chat_quick_reply',
+  'driver_subscription_paid', 'driver_subscription_interac_code', 'driver_subscription_checkout', 'invite_share', 'invite_dismiss',
 ]);
 const BAD_KEY = /phone|email|name|address|token|code|otp|card|lat|lng/i;
 const BAD_VAL = /@|\+?\d[\d\s().-]{7,}/;
