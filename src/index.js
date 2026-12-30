@@ -90,6 +90,8 @@ loadRoute('/api/users',         './routes/users');
 loadRoute('/api/trips',         './routes/trips');
 loadRoute('/api/bookings',      './routes/bookings');
 loadRoute('/api/interac',       './routes/interac');
+app.use('/api/events', rateLimit({ windowMs: 60000, max: 60, message: { error: 'Too many requests' } }));
+loadRoute('/api/events',        './routes/events');
 loadRoute('/api/payments',      './routes/payments');
 loadRoute('/api/messages',      './routes/messages');
 loadRoute('/api/ratings',       './routes/ratings');

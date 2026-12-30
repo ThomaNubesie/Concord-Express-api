@@ -196,9 +196,23 @@ router.get('/analytics', verifyAuth, async (req, res) => {
 });
 
 // POST /api/driver/location — Update driver location
+// Who may see a trip's live location: its driver, and passengers booked on it.
+async function canSeeTripLocation(tripId, userId) {
+  const { data: trip } = await supabase.from('trips').select('id, driver_id').eq('id', tripId).maybeSingle();
+  if (!trip) return false;
+  if (trip.driver_id === userId) return true;
+  const { data: bk } = await supabase.from('bookings').select('id')
+    .eq('trip_id', tripId).eq('passenger_id', userId)
+    .in('status', ['confirmed', 'active', 'completed']).limit(1);
+  return !!(bk && bk.length);
+}
+
 router.post('/location', verifyAuth, async (req, res) => {
   const { trip_id, lat, lng, heading, speed } = req.body;
   if (!trip_id || !lat || !lng) return res.status(400).json({ error: 'trip_id, lat, lng required' });
+  // Only the trip's own driver can move its car on the map.
+  const { data: trip } = await supabase.from('trips').select('driver_id').eq('id', trip_id).maybeSingle();
+  if (!trip || trip.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
   const { error } = await supabase.from('driver_locations').upsert(
     { trip_id, driver_id: req.userId, lat, lng, heading, speed, updated_at: new Date().toISOString() },
     { onConflict: 'trip_id,driver_id' }
@@ -210,6 +224,7 @@ router.post('/location', verifyAuth, async (req, res) => {
 // GET /api/driver/location/:tripId — Get driver's current location for a trip
 router.get('/location/:tripId', verifyAuth, async (req, res) => {
   try {
+    if (!(await canSeeTripLocation(req.params.tripId, req.userId))) return res.status(403).json({ error: 'Not your trip' });
     const { data, error } = await supabase
       .from('driver_locations')
       .select('*')
