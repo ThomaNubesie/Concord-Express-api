@@ -196,16 +196,12 @@ router.get('/analytics', verifyAuth, async (req, res) => {
 });
 
 // POST /api/driver/location — Update driver location
-// Who may see a trip's live location: its driver, and passengers booked on it.
-async function canSeeTripLocation(tripId, userId) {
-  const { data: trip } = await supabase.from('trips').select('id, driver_id').eq('id', tripId).maybeSingle();
-  if (!trip) return false;
-  if (trip.driver_id === userId) return true;
-  const { data: bk } = await supabase.from('bookings').select('id')
-    .eq('trip_id', tripId).eq('passenger_id', userId)
-    .in('status', ['confirmed', 'active', 'completed']).limit(1);
-  return !!(bk && bk.length);
-}
+const { canSeeTripLocation } = require('../lib/tripAccess');
+
+// Route history: keep a point every ~15 s or 40 m (in-memory throttle per trip).
+const lastTrail = new Map();
+const metres = (a, b) => { const R = 6371000, r = Math.PI / 180; const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 
 router.post('/location', verifyAuth, async (req, res) => {
   const { trip_id, lat, lng, heading, speed } = req.body;
@@ -218,6 +214,14 @@ router.post('/location', verifyAuth, async (req, res) => {
     { onConflict: 'trip_id,driver_id' }
   );
   if (error) return res.status(500).json({ error: 'Failed to update location' });
+  const prev = lastTrail.get(trip_id);
+  const here = { lat: Number(lat), lng: Number(lng) };
+  if (!prev || Date.now() - prev.at > 15000 || metres(prev, here) > 40) {
+    lastTrail.set(trip_id, { ...here, at: Date.now() });
+    supabase.from('driver_location_trail').insert({ trip_id, driver_id: req.userId, lat: here.lat, lng: here.lng, speed, heading })
+      .then(({ error: e }) => { if (e) console.error('[trail]', e.message); });
+    if (lastTrail.size > 2000) lastTrail.clear();
+  }
   res.json({ success: true });
 });
 
