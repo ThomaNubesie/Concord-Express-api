@@ -260,8 +260,7 @@ router.post('/', verifyAuth, async (req, res) => {
       .single();
 
     const departureTime = pickupStop?.departs_at
-      ? new Date(pickupStop.departs_at).toLocaleTimeString('en-CA', {
-          hour: '2-digit', minute: '2-digit', hour12: true,
+      ? new Date(pickupStop.departs_at).toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: true,
         })
       : '';
 
@@ -293,8 +292,7 @@ router.post('/', verifyAuth, async (req, res) => {
       trip.driver.full_name,
       trip.from_city,
       trip.to_city,
-      new Date(trip.departure_at).toLocaleDateString('en-CA', {
-        weekday: 'short', month: 'short', day: 'numeric',
+      new Date(trip.departure_at).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday: 'short', month: 'short', day: 'numeric',
       }),
       departureTime,
       totalAmount.toFixed(2)
@@ -513,8 +511,7 @@ router.delete('/:id', verifyAuth, async (req, res) => {
       user.full_name,
       booking.trip.from_city,
       booking.trip.to_city,
-      new Date(booking.trip.departure_at).toLocaleTimeString('en-CA', {
-        hour: '2-digit', minute: '2-digit', hour12: true,
+      new Date(booking.trip.departure_at).toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: true,
       })
     );
 
@@ -722,7 +719,7 @@ router.post('/verify-flutterwave', verifyAuth, async (req, res) => {
     const { data: pickupStop } = await supabase
       .from('pickup_stops').select('area, departs_at').eq('id', booking.pickup_stop_id).single();
     const departureTime = pickupStop?.departs_at
-      ? new Date(pickupStop.departs_at).toLocaleTimeString('en-CA', { hour:'2-digit', minute:'2-digit', hour12:true })
+      ? new Date(pickupStop.departs_at).toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour:'2-digit', minute:'2-digit', hour12:true })
       : '';
 
     if (needsApproval) {
@@ -864,7 +861,7 @@ router.post('/:id/approve', verifyAuth, async (req, res) => {
 
     const driverName = tripDetails?.driver?.full_name || 'Your driver';
     const depDate = tripDetails?.departure_at
-      ? new Date(tripDetails.departure_at).toLocaleDateString('en-CA', { weekday:'short', month:'short', day:'numeric' })
+      ? new Date(tripDetails.departure_at).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday:'short', month:'short', day:'numeric' })
       : '';
 
     // Send push + in-app notification to passenger

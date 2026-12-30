@@ -238,7 +238,7 @@ function buildSuggestions(trips, priority, fromCity, toCity) {
   if (oneSeatLeft) {
     suggestions.push({
       type: 'urgency',
-      text: 'One seat left on the ' + new Date(oneSeatLeft.departure_at).toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit', hour12: true }) + ' departure',
+      text: 'One seat left on the ' + new Date(oneSeatLeft.departure_at).toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: true }) + ' departure',
       trip_id: oneSeatLeft.id,
     });
   }
@@ -636,6 +636,32 @@ router.patch('/:id/stops/:stopId/complete', verifyAuth, async (req, res) => {
   }
 });
 
+
+// POST /api/trips/:id/arrive — driver says they reached the destination (audit 2026-12-30: the app called this
+// route but it never existed, so nothing was recorded and passengers got no notice).
+router.post('/:id/arrive', verifyAuth, async (req, res) => {
+  try {
+    const { data: trip } = await supabase.from('trips')
+      .select('id, driver_id, status, to_city, arrival_at, bookings(passenger_id, status)')
+      .eq('id', req.params.id).single();
+    if (!trip) return res.status(404).json({ error: 'Trip not found' });
+    if (trip.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
+    if (trip.arrival_at) return res.json({ success: true, arrival_at: trip.arrival_at });
+    const now = new Date().toISOString();
+    const { error } = await supabase.from('trips').update({ arrival_at: now }).eq('id', trip.id);
+    if (error) throw error;
+    const city = trip.to_city ? trip.to_city.charAt(0).toUpperCase() + trip.to_city.slice(1) : '';
+    await Promise.all((trip.bookings || []).filter(b => b.status === 'active' || b.status === 'confirmed').map(b =>
+      sendNotification({ userId: b.passenger_id, category: 'trips', icon: '📍',
+        title: `Arrived in ${city} · Arrivé à ${city}`,
+        body: 'Your driver says you have arrived. Thanks for riding with ConcordXpress! · Votre conducteur indique que vous êtes arrivé. Merci d’avoir voyagé avec ConcordXpress!',
+        relatedId: trip.id }).catch(() => {})));
+    res.json({ success: true, arrival_at: now });
+  } catch (err) {
+    console.error('[arrive]', err.message);
+    res.status(500).json({ error: 'Failed to record arrival' });
+  }
+});
 
 // POST /api/trips/:id/start — Driver starts the trip
 router.post('/:id/start', verifyAuth, async (req, res) => {
@@ -1186,7 +1212,7 @@ router.post('/:id/cancel', verifyAuth, async (req, res) => {
         user_id: booking.passenger_id,
         type: 'trip_cancelled',
         title: 'Your trip was cancelled',
-        body: `${trip.from_city} → ${trip.to_city} on ${new Date(trip.departure_at).toLocaleDateString()} was cancelled. Reason: ${reason}. You have been fully refunded.`,
+        body: `${trip.from_city} → ${trip.to_city} on ${new Date(trip.departure_at).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' })} was cancelled. Reason: ${reason}. You have been fully refunded.`,
         data: JSON.stringify({
           trip_id: trip.id,
           reason,

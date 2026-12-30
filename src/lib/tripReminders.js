@@ -50,7 +50,7 @@ async function sendTripReminders() {
       const depTime = new Date(trip.departure_at);
       const minsUntil = (depTime.getTime() - now.getTime()) / 60000;
       const route = `${trip.from_city} → ${trip.to_city}`;
-      const timeStr = depTime.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const timeStr = depTime.toLocaleTimeString('en-US', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: false });
       const firstStop = trip.pickup_stops?.[0]?.area || trip.from_city;
       const driverName = trip.driver?.full_name || 'your driver';
       const seatsBooked = trip.seats_booked || 0;
