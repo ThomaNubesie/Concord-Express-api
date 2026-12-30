@@ -33,6 +33,10 @@ router.patch('/me', verifyAuth, async (req, res) => {
       }
     }
   }
+  if (Object.keys(updates).length === 0) {
+    const { data: me } = await supabase.from('users').select('*').eq('id', req.userId).maybeSingle();
+    return me ? res.json({ user: me }) : res.status(404).json({ error: 'User not found' });
+  }
   const { data, error } = await supabase
     .from('users').update(updates).eq('id', req.userId).select().single();
   if (error) return res.status(500).json({ error: 'Update failed' });
