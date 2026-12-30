@@ -8,7 +8,7 @@ const supabase = require('../lib/supabase');
 const { verifyAuth } = require('../middleware/auth');
 const { sendNotification } = require('../lib/notifications');
 
-const MSG_SELECT = '*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url), reactions:message_reactions(user_id, emoji), reply_to:messages!messages_reply_to_id_fkey(id, sender_id, content, attachment_type)';
+const MSG_SELECT = '*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url), reactions:message_reactions(user_id, emoji), reply_to:messages!reply_to_id(id, sender_id, content, attachment_type)';
 const REACTIONS = ['👍', '❤️', '😂', '🙏', '👏', '😮'];
 const SEEN_STATUSES = ['confirmed', 'active', 'completed'];
 

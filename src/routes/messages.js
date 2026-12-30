@@ -56,7 +56,7 @@ router.get('/:bookingId', verifyAuth, async (req, res) => {
 
     let query = supabase
       .from('messages')
-      .select('*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url), reactions:message_reactions(user_id, emoji)')
+      .select('*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url), reactions:message_reactions(user_id, emoji), reply_to:messages!reply_to_id(id, sender_id, content, attachment_type)')
       .eq('booking_id', bookingId)
       .order('created_at', { ascending: true })
       .limit(parseInt(limit));
@@ -87,7 +87,7 @@ router.get('/:bookingId', verifyAuth, async (req, res) => {
 router.post('/:bookingId', verifyAuth, async (req, res) => {
   try {
     const { bookingId } = req.params;
-    const { content }   = req.body;
+    const { content, reply_to_id } = req.body;
 
     if (!content?.trim()) return res.status(400).json({ error: 'Message content required' });
     if (content.length > 1000) return res.status(400).json({ error: 'Message too long' });
@@ -111,6 +111,11 @@ router.post('/:bookingId', verifyAuth, async (req, res) => {
         booking_id: bookingId,
         sender_id:  req.userId,
         content:    content.trim(),
+        reply_to_id: await (async () => {   // quoted reply: only a message of this same chat
+          if (!reply_to_id) return null;
+          const { data: q } = await supabase.from('messages').select('id, booking_id').eq('id', reply_to_id).maybeSingle();
+          return q && q.booking_id === bookingId ? q.id : null;
+        })(),
       })
       .select('*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url)')
       .single();
