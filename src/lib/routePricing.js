@@ -278,7 +278,7 @@ async function routeQuote(from, to) {
   const a = BY_ID.get(from), b = BY_ID.get(to);
   const fixed = ROUTE_PRICES[`${from}-${to}`];
   const dist = a && b ? await drivingKm(a, b) : null;
-  if (fixed) return { ...fixed, km: dist?.km ?? null, minutes: dist?.minutes ?? null, source: 'poparide', estimated: !!dist?.estimated };
+  if (fixed) return { ...fixed, km: dist?.km ?? null, minutes: dist?.minutes ?? null, source: 'table', estimated: !!dist?.estimated };
   if (!dist) return { floor: 15, ceiling: 80, km: null, minutes: null, source: 'default', estimated: true };
   let { floor, ceiling } = perKm(dist.km);
   const obs = OBS.get(`${from}-${to}`);
