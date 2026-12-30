@@ -20,6 +20,13 @@ async function translateNotifText(text, toLang) {
 
 const { formatTimeInZone, formatDateTimeInZone } = require('./timezone');
 
+// Where a push tap goes. Chat/rating screens need the booking id or they open empty (audit 2026-12-30).
+function screenFor(actionUrl, relatedId) {
+  if (!actionUrl) return '/notifications';
+  if (relatedId && (actionUrl === '/chat' || actionUrl === '/rating')) return `${actionUrl}?bookingId=${encodeURIComponent(relatedId)}`;
+  return actionUrl;
+}
+
 async function sendNotification({
   userId,
   category,   // trips | messages | payments | system
@@ -64,7 +71,7 @@ async function sendNotification({
       category,
       actionUrl:      actionUrl ?? '',
       relatedId:      relatedId ?? '',
-      screen:         actionUrl || '/notifications',
+      screen:         screenFor(actionUrl, relatedId),
     };
 
     // Send via FCM (Android/legacy)
@@ -161,7 +168,7 @@ const Notif = {
       icon:      '✋',
       title:     `Approval Request — ${passengerName}`,
       body:      `${passengerName} wants to join your ${fromCity} → ${toCity} trip. Boards at ${stop} · ${time}. Approve or decline in your trip details.`,
-      actionUrl: '/driver/my-trips',
+      actionUrl: '/driver/home',
     }),
 
   bookingCancelled: (driverId, passengerName, fromCity, toCity, time) =>
@@ -171,7 +178,7 @@ const Notif = {
       icon:      '✕',
       title:     `Booking Cancelled — ${passengerName}`,
       body:      `${passengerName} cancelled their seat on ${fromCity} → ${toCity} · ${time}. 1 seat is now available again.`,
-      actionUrl: '/driver/my-trips',
+      actionUrl: '/driver/home',
     }),
 
   passengerMessage: (driverId, passengerName, preview, bookingId) =>
@@ -213,7 +220,7 @@ const Notif = {
       icon:      '✍️',
       title:     `Agreement Signed — ${passengerName}`,
       body:      `${passengerName} accepted your Passenger Agreement for ${fromCity} → ${toCity}. Booking confirmed.`,
-      actionUrl: '/driver/my-trips',
+      actionUrl: '/driver/home',
     }),
 
   noShow: (driverId, passengerName, stop) =>
@@ -223,7 +230,7 @@ const Notif = {
       icon:      '🚫',
       title:     `No-Show — ${passengerName}`,
       body:      `${passengerName} did not board at ${stop}. No refund has been issued.`,
-      actionUrl: '/driver/my-trips',
+      actionUrl: '/driver/home',
     }),
 
   disputeOpened: (driverId, passengerName) =>
@@ -234,7 +241,7 @@ const Notif = {
       title:     `Dispute Opened — ${passengerName}`,
       body:      `${passengerName} opened a dispute. Our support team will contact you within 1 hour.`,
       isUrgent:  true,
-      actionUrl: '/dispute',
+      actionUrl: '/driver/home',
     }),
 
   bookingsClosed: (driverId, fromCity, toCity, passengerCount) =>
@@ -298,7 +305,7 @@ const Notif = {
       title:     `${driverName} is approaching!`,
       body:      `Be ready at ${stop}. ETA ${etaMins} minutes.`,
       isUrgent:  true,
-      actionUrl: '/trip-tracking',
+      actionUrl: '/passenger/home',
     }),
 
   driverMessage: (passengerId, driverName, preview, bookingId) =>
