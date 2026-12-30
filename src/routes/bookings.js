@@ -132,6 +132,12 @@ router.post('/', verifyAuth, async (req, res) => {
     let paymentIntent, clientSecret = null, interac = null;
     const isInterac = payment_method_id === 'interac';
     if (isInterac) {
+      // No Interac on generated (seed) trips: those are cancelled by the system and an
+      // e-Transfer cannot be refunded automatically like a card.
+      const { data: drv } = await supabase.from('users').select('email').eq('id', trip.driver_id).single();
+      if ((drv?.email || '').toLowerCase().endsWith('@concordxpress.ca')) {
+        return res.status(400).json({ error: 'Interac is not available for this trip. Please pay by card.', code: 'interac_unavailable' });
+      }
       // Interac e-Transfer: no card charge. The seat is held until departure;
       // the deposit is matched later by its CX- reference (POST /api/interac/inbound).
       interac = {
