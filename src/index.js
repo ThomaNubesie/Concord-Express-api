@@ -37,7 +37,8 @@ app.use(cors({
     : '*',
   credentials: true,
 }));
-app.use(morgan('combined'));
+morgan.token('safe-url', (req) => String(req.originalUrl || req.url).replace(/([?&](key|t|token)=)[^&]*/gi, '$1[redacted]'));
+app.use(morgan(':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'));
 // Stripe webhooks need the raw body for the signature check — don't JSON-parse them here (found 2026-12-30:
 // every webhook signature check was failing because the body was already parsed).
 const jsonParser = express.json({ limit: '1mb' });

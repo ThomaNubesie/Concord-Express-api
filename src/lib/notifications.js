@@ -319,13 +319,27 @@ const Notif = {
       relatedId: bookingId,
     }),
 
-  bookingConfirmed: (passengerId, driverName, fromCity, toCity, date, time, amount) =>
+  // payWith: 'card' | 'cash' | 'interac' — only card bookings are "paid" at this point (audit 2026-12-30).
+  bookingConfirmed: (passengerId, driverName, fromCity, toCity, date, time, amount, payWith = 'card') =>
     sendNotification({
       userId:    passengerId,
       category:  'trips',
       icon:      '✅',
-      title:     `Booking Confirmed`,
-      body:      `Your seat is confirmed with ${driverName} for ${fromCity} → ${toCity} on ${date} at ${time}. C$${amount} paid.`,
+      title:     `Booking confirmed · Réservation confirmée`,
+      body:      `Your seat is confirmed with ${driverName} for ${fromCity} → ${toCity} on ${date} at ${time}. `
+        + (payWith === 'interac' ? `Send C$${amount} by Interac e-Transfer to keep your seat.`
+          : payWith === 'cash' ? `Booking fee paid; pay the fare to the driver in cash.`
+          : `C$${amount} paid.`),
+      actionUrl: '/passenger/home',
+    }),
+
+  bookingRequested: (passengerId, driverName, fromCity, toCity, date, time) =>
+    sendNotification({
+      userId:    passengerId,
+      category:  'trips',
+      icon:      '⏳',
+      title:     `Request sent · Demande envoyée`,
+      body:      `${driverName} will accept or decline your request for ${fromCity} → ${toCity} on ${date} at ${time}. Your card is only held until then. · ${driverName} acceptera ou refusera votre demande ; votre carte est seulement retenue d’ici là.`,
       actionUrl: '/passenger/home',
     }),
 

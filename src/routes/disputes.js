@@ -7,6 +7,10 @@ const { Notif } = require('../lib/notifications');
 router.post('/', verifyAuth, async (req, res) => {
   const { booking_id, issue_type, description, is_urgent } = req.body;
   if (!booking_id || !issue_type || !description) return res.status(400).json({ error: 'booking_id, issue_type, and description required' });
+  // Only the booking's passenger or its trip's driver can open a dispute (security audit 2026-12-30).
+  const { data: own } = await supabase.from('bookings').select('passenger_id, trip:trips(driver_id)').eq('id', booking_id).maybeSingle();
+  if (!own) return res.status(404).json({ error: 'Booking not found' });
+  if (own.passenger_id !== req.userId && own.trip?.driver_id !== req.userId) return res.status(403).json({ error: 'Not your booking' });
   const { data, error } = await supabase.from('disputes')
     .insert({ booking_id, reporter_id: req.userId, issue_type, description, is_urgent: is_urgent ?? false })
     .select().single();

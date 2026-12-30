@@ -36,7 +36,7 @@ router.post('/', verifyAuth, async (req, res) => {
 
     // Fetch trip
     const { data: trip } = await supabase
-      .from('trips').select('from_city, to_city, cash_only, driver_id').eq('id', trip_id).single();
+      .from('trips').select('from_city, to_city, cash_only, accepts_cash, driver_id').eq('id', trip_id).single();
     if (!trip) return res.status(404).json({ error: 'Trip not found' });
 
     if (trip.driver_id === req.userId) return res.status(400).json({ error: 'Cannot ship on your own trip' });
@@ -53,7 +53,8 @@ router.post('/', verifyAuth, async (req, res) => {
     const cp        = Number(clientPrice);
     const price     = Number.isFinite(cp) && cp >= minPrice && cp <= maxPrice ? Math.round(cp * 100) / 100 : minPrice;
 
-    const isCash = !!(cash_only || trip.cash_only);
+    // The trip decides (security audit 2026-12-30: a client 'cash_only' flag cut a card trip's charge to 25%).
+    const isCash = !!(trip.cash_only || (cash_only && trip.accepts_cash));
     // Cash: charge 25% (app cut) upfront; Card: charge full price. Both computed here, never taken from the client.
     const chargeAmount = isCash ? Math.round(price * 0.25 * 100) / 100 : price;
     if (chargeAmount > 0 && !payment_method_id) return res.status(400).json({ error: 'Add a payment card to send a package · Ajoutez une carte pour envoyer un colis' });

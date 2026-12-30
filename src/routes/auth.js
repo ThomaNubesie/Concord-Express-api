@@ -26,6 +26,19 @@ const DEMO_OTP   = process.env.DEMO_OTP   || '';
 const isDemoPhone = (e164) => !!(DEMO_OTP && DEMO_PHONE && e164 === DEMO_PHONE);
 const isDemoEmail = (email) => !!(DEMO_OTP && DEMO_EMAIL && email === DEMO_EMAIL);
 
+// Per-number / per-email send limits (security audit 2026-12-30: only per-IP limits existed → SMS pumping, code flooding).
+const otpSends = new Map(); // key -> { last, day, count }
+function otpTooSoon(key) {
+  const now = Date.now(), day = new Date().toISOString().slice(0, 10);
+  const r = otpSends.get(key) || { last: 0, day, count: 0 };
+  if (r.day !== day) { r.day = day; r.count = 0; }
+  if (now - r.last < 60 * 1000) return 'Please wait a minute before asking for another code · Patientez une minute avant de demander un autre code';
+  if (r.count >= 8) return 'Too many codes today. Try again tomorrow · Trop de codes aujourd’hui. Réessayez demain';
+  r.last = now; r.count++; otpSends.set(key, r);
+  if (otpSends.size > 50000) otpSends.clear();
+  return null;
+}
+
 async function generateOTP(key) {
   const otp     = Math.floor(100000 + Math.random() * 900000).toString();
   const expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
@@ -49,7 +62,7 @@ async function trackDevice(userId, req) {
   const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
   const updates = { last_ip: ip };
   if (deviceId) updates.device_id = deviceId;
-  await supabase.from('users').update(updates).eq('id', userId).catch(() => {});
+  await supabase.from('users').update(updates).eq('id', userId);
 }
 
 function makeTokens(userId) {
@@ -104,6 +117,8 @@ router.post('/send-otp', async (req, res) => {
       }
     }
 
+    const wait1 = otpTooSoon(e164);
+    if (wait1) return res.status(429).json({ error: wait1, code: 'OTP_THROTTLED' });
     const otp = await generateOTP(e164);
 
     // In production, if SMS can't be sent we surface an error rather than leak
@@ -155,7 +170,7 @@ router.post('/verify-otp', async (req, res) => {
       if (!stored) return res.status(400).json({ error: 'No code found. Request a new one.' });
       if (Date.now() > new Date(stored.expires).getTime()) { await deleteOTP(e164); return res.status(400).json({ error: 'Code expired.' }); }
       if (stored.attempts >= 5) { await deleteOTP(e164); return res.status(400).json({ error: 'Too many attempts.' }); }
-      if (stored.otp !== otp) { await supabase.from('otp_store').update({ attempts: stored.attempts + 1 }).eq('key', e164); return res.status(400).json({ error: 'Invalid code.' }); }
+      if (stored.otp !== otp) { await supabase.from('otp_store').update({ attempts: stored.attempts + 1 }).eq('key', e164).eq('attempts', stored.attempts); return res.status(400).json({ error: 'Invalid code.' }); }
       await deleteOTP(e164);
     }
 
@@ -246,6 +261,8 @@ router.post('/send-email-otp', async (req, res) => {
     if (isDemoEmail(e)) {
       return res.json({ success: true, message: 'Code sent to your email' });
     }
+    const wait2 = otpTooSoon(e);
+    if (wait2) return res.status(429).json({ error: wait2, code: 'OTP_THROTTLED' });
     const otp = await generateOTP(e);
     // Send a real email via Resend. Account is created later, on verify.
     try {
@@ -275,7 +292,7 @@ router.post('/verify-email-otp', async (req, res) => {
       if (!stored) return res.status(400).json({ error: 'No code found. Request a new one.' });
       if (Date.now() > new Date(stored.expires).getTime()) { await deleteOTP(e); return res.status(400).json({ error: 'Code expired.' }); }
       if (stored.attempts >= 5) { await deleteOTP(e); return res.status(400).json({ error: 'Too many attempts.' }); }
-      if (stored.otp !== otp) { await supabase.from('otp_store').update({ attempts: stored.attempts + 1 }).eq('key', e); return res.status(400).json({ error: 'Invalid code.' }); }
+      if (stored.otp !== otp) { await supabase.from('otp_store').update({ attempts: stored.attempts + 1 }).eq('key', e).eq('attempts', stored.attempts); return res.status(400).json({ error: 'Invalid code.' }); }
       await deleteOTP(e);
     }
     const safeName = cleanName(fullName) || 'Concord User';

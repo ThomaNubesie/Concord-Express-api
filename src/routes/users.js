@@ -193,6 +193,10 @@ router.post('/translate/ui-batch', async (req, res) => {
     if (!strings || !target_lang || target_lang === 'en') {
       return res.json({ translated: strings });
     }
+    // Cost guard (security audit 2026-12-30): one request could fan out into hundreds of AI calls.
+    if (!Array.isArray(strings) || strings.length > 400 || JSON.stringify(strings).length > 60000) {
+      return res.status(413).json({ error: 'Too many strings', translated: Array.isArray(strings) ? strings : [] });
+    }
 
     const Anthropic = require('@anthropic-ai/sdk');
     const client = new Anthropic.default({ apiKey: process.env.ANTHROPIC_API_KEY });

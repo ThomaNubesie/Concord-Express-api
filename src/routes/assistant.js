@@ -168,7 +168,11 @@ You have access to the user context AND real-time trip search results when provi
 
 router.post('/', verifyAuth, async (req, res) => {
   try {
-    const { query, context, language, role, history = [], searchContext } = req.body;
+    const { query, context, language, role, searchContext } = req.body;
+    // Cost guard: last 12 turns, each clipped (security audit 2026-12-30)
+    const history = (Array.isArray(req.body.history) ? req.body.history : []).slice(-12)
+      .map(m => ({ ...m, content: String(m?.content ?? m?.text ?? '').slice(0, 1000) }));
+    if (String(query || '').length > 2000) return res.status(413).json({ speech: 'Message too long · Message trop long', action: null });
     if (!query?.trim()) return res.status(400).json({ error: 'Query required' });
 
     const client = new Anthropic.default({ apiKey: process.env.ANTHROPIC_API_KEY });

@@ -476,8 +476,10 @@ router.post('/verification-receipt', verifyAuth, async (req, res) => {
   try {
     const { receiptId, lines, subtotal, tax, total, province, date } = req.body;
     const { data: user } = await supabase
-      .from('users').select('email').eq('id', req.userId).single();
+      .from('users').select('email, email_verified').eq('id', req.userId).single();
     if (!user?.email) return res.status(400).json({ error: 'No email on file' });
+    // Only to an email the user proved they own (security audit 2026-12-30: receipts could be relayed to anyone)
+    if (!user.email_verified) return res.status(400).json({ error: 'Confirm your email first · Confirmez d’abord votre courriel' });
     try {
       await sendReceiptEmail(user.email, { receiptId, lines, subtotal, tax, total, province, date });
       return res.json({ success: true, emailed_to: user.email });

@@ -36,9 +36,10 @@ function mount(router, translateMessage) {
     try {
       const r = await tripRoster(req.params.tripId, req.userId);
       if (!r) return res.status(403).json({ error: 'Not a trip participant' });
-      const { data: messages, error } = await supabase.from('messages').select(MSG_SELECT)
-        .eq('trip_id', r.trip.id).order('created_at', { ascending: true }).limit(200);
+      const { data: newestFirst, error } = await supabase.from('messages').select(MSG_SELECT)
+        .eq('trip_id', r.trip.id).order('created_at', { ascending: false }).limit(200);
       if (error) throw error;
+      const messages = (newestFirst || []).reverse();
       await supabase.from('chat_reads').upsert({ trip_id: r.trip.id, user_id: req.userId, last_read_at: new Date().toISOString() });
       const { data: reads } = await supabase.from('chat_reads').select('user_id, last_read_at').eq('trip_id', r.trip.id);
       res.json({

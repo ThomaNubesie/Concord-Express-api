@@ -286,25 +286,20 @@ router.post('/', verifyAuth, async (req, res) => {
       ));
     }
 
-    // Notify passenger of confirmed booking
-    setImmediate(() => Notif.bookingConfirmed(
-      req.userId,
-      trip.driver.full_name,
-      trip.from_city,
-      trip.to_city,
-      new Date(trip.departure_at).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday: 'short', month: 'short', day: 'numeric',
-      }),
-      departureTime,
-      totalAmount.toFixed(2)
-    ));
+    // Notify passenger: confirmed (with how it's paid), or request sent when the driver must approve (audit 2026-12-30)
+    const depDate = new Date(trip.departure_at).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday: 'short', month: 'short', day: 'numeric' });
+    setImmediate(() => (needsApproval
+      ? Notif.bookingRequested(req.userId, trip.driver.full_name, trip.from_city, trip.to_city, depDate, departureTime)
+      : Notif.bookingConfirmed(req.userId, trip.driver.full_name, trip.from_city, trip.to_city, depDate, departureTime,
+          totalAmount.toFixed(2), isInterac ? 'interac' : isCashPay ? 'cash' : 'card')).catch(() => {}));
 
-    // Also notify driver of agreement signed
-    await Notif.agreementSigned(
+    // Also notify driver of agreement signed (after the response — it was delaying every booking; perf audit 2026-12-30)
+    setImmediate(() => Notif.agreementSigned(
       trip.driver_id,
       user.full_name,
       trip.from_city,
       trip.to_city
-    );
+    ).catch(() => {}));
 
     res.status(201).json({ booking, bookingId: booking.id, clientSecret, interac });
   } catch (err) {
@@ -711,8 +706,7 @@ router.post('/verify-flutterwave', verifyAuth, async (req, res) => {
       .eq('id', booking_id);
 
     if (!needsApproval) {
-      await supabase.from('trips')
-        .rpc('increment_seats_booked', { trip_id: booking.trip_id, seats: booking.seats });
+      await supabase.rpc('increment_seats_booked', { trip_id: booking.trip_id, seats: booking.seats });
     }
 
     // Notify driver
@@ -875,13 +869,7 @@ router.post('/:id/approve', verifyAuth, async (req, res) => {
       relatedId: booking.trip_id,
     });
 
-    // Also increment seats_booked now that it's confirmed
-    const { data: currentTrip } = await supabase.from('trips').select('seats_booked').eq('id', booking.trip_id).single();
-    if (currentTrip) {
-      await supabase.from('trips')
-        .update({ seats_booked: (currentTrip.seats_booked || 0) + (booking.seats || 1) })
-        .eq('id', booking.trip_id);
-    }
+    // (seats were already counted by increment_seats_booked above — the old second increment double-counted them)
 
     res.json({ success: true });
   } catch (err) {

@@ -58,13 +58,14 @@ router.get('/:bookingId', verifyAuth, async (req, res) => {
       .from('messages')
       .select('*, sender:users!messages_sender_id_fkey(id, full_name, avatar_url), reactions:message_reactions(user_id, emoji), reply_to:messages!reply_to_id(id, sender_id, content, attachment_type)')
       .eq('booking_id', bookingId)
-      .order('created_at', { ascending: true })
-      .limit(parseInt(limit));
+      .order('created_at', { ascending: false })   // newest N, then flipped (ascending + limit hid the newest; audit 2026-12-30)
+      .limit(Math.min(parseInt(limit) || 100, 200));
 
     if (before) query = query.lt('created_at', before);
 
-    const { data: messages, error } = await query;
+    const { data: newestFirst, error } = await query;
     if (error) throw error;
+    const messages = (newestFirst || []).reverse();
 
     // Mark messages from other party as read
     const unread = messages
@@ -161,6 +162,8 @@ router.post('/:bookingId', verifyAuth, async (req, res) => {
 // ── GET /api/messages/:bookingId/unread-count ─────────────────────────────────
 router.get('/:bookingId/unread-count', verifyAuth, async (req, res) => {
   try {
+    const { data: b } = await supabase.from('bookings').select('passenger_id, trip:trips(driver_id)').eq('id', req.params.bookingId).maybeSingle();
+    if (!b || (b.passenger_id !== req.userId && b.trip?.driver_id !== req.userId)) return res.json({ count: 0 });
     const { count } = await supabase
       .from('messages')
       .select('id', { count: 'exact', head: true })

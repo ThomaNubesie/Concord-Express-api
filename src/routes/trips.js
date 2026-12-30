@@ -164,6 +164,11 @@ router.get('/', async (req, res) => {
     const paginated = filtered.slice(start, start + parseInt(limit));
     // The driver's email was only needed to spot seeded drivers — never send it.
     paginated.forEach(t => { if (t.driver) delete t.driver.email; });
+    // Search is public: show only initials + photo of booked passengers, never names or ids (security audit 2026-12-30).
+    const initials = (n) => String(n || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase() + '.').join(' ');
+    paginated.forEach(t => (t.bookings || []).forEach(b => {
+      if (b.passenger) b.passenger = { full_name: initials(b.passenger.full_name), avatar_url: b.passenger.avatar_url || null };
+    }));
 
     // Add metadata
     const withMeta = paginated.map(trip => ({
@@ -172,7 +177,7 @@ router.get('/', async (req, res) => {
       availability:    getTripAvailability(trip),
       comfort_score:   getComfortScore(trip),
       is_fake: isFakeDriver(trip), // true for seeded @concordxpress.ca drivers
-      avatar_url: trip.driver?.avatar_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(trip.driver?.full_name || "driver")}0026backgroundColor=b6e3f4,c0aede,d1d4f9`,
+      avatar_url: trip.driver?.avatar_url || null, // app shows initials (the old SVG fallback can't render in RN and was malformed)
     }));
 
     // Smart suggestions based on priority
@@ -290,7 +295,7 @@ router.get('/:id', optionalAuth, async (req, res) => {
       ), pickup_stops(*), dropoff_stops(*), break_stops(*),
       packages(id, package_type, size, sender_name, sender_phone, recipient_name, recipient_phone, pickup_area, delivery_area, status, price, is_fragile, notes),
       bookings(
-        id, status, seats, fare_amount, approval_status, pickup_stop_id, dropoff_stop_id, checked_in_at,
+        id, status, seats, fare_amount, approval_status, pickup_stop_id, dropoff_stop_id, checked_in_at, checkin_extended_mins,
         passenger:users!bookings_passenger_id_fkey(id, full_name, avatar_url, rating_as_passenger),
         pickup_stop:pickup_stops(area),
         dropoff_stop:dropoff_stops(area)
@@ -777,9 +782,15 @@ async function scheduleRatingReminders(tripId, supabase, sendNotification) {
 router.post('/:id/complete', verifyAuth, async (req, res) => {
   try {
     const { data: trip, error } = await supabase
-      .from('trips').select('driver_id').eq('id', req.params.id).single();
+      .from('trips').select('driver_id, status, departure_at').eq('id', req.params.id).single();
     if (error || !trip) return res.status(404).json({ error: 'Trip not found' });
     if (trip.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
+    // Only a trip that has started (or whose departure time has passed) can be completed (security audit 2026-12-30).
+    if (trip.status === 'completed') return res.json({ success: true, already: true });
+    if (trip.status === 'cancelled') return res.status(409).json({ error: 'Trip was cancelled' });
+    if (trip.status !== 'active' && new Date(trip.departure_at).getTime() > Date.now()) {
+      return res.status(409).json({ error: 'Trip has not started yet', code: 'NOT_STARTED' });
+    }
 
     // Mark trip completed
     await supabase.from('trips').update({ status: 'completed', updated_at: new Date().toISOString() }).eq('id', req.params.id);
@@ -815,7 +826,9 @@ router.post('/:id/complete', verifyAuth, async (req, res) => {
       });
 
       // Increment passenger total_trips and check referral release
-      await supabase.rpc('increment_total_trips', { uid: booking.passenger_id }).catch(() => {});
+      // (rpc builders have no .catch — that threw and aborted completion after the first passenger; audit 2026-12-30)
+      const { error: incErr } = await supabase.rpc('increment_total_trips', { uid: booking.passenger_id });
+      if (incErr) console.warn('[complete] increment_total_trips', incErr.message);
       
       // Release referrer's pending credit if this passenger was referred
       try {
@@ -861,8 +874,10 @@ router.post('/:id/checkin/:bookingId', verifyAuth, async (req, res) => {
       .update({ checked_in_at: new Date().toISOString(), status: 'active' })
       .eq('id', req.params.bookingId)
       .eq('trip_id', req.params.id)
-      .select().single();
+      .in('status', ['confirmed', 'active'])   // a cancelled / no-show booking can't be revived by checking in
+      .select().maybeSingle();
     if (error) throw error;
+    if (!booking) return res.status(409).json({ error: 'This booking is not confirmed' });
     // Notify passenger they are checked in
     await sendNotification({
       userId:    booking.passenger_id,
@@ -886,12 +901,20 @@ router.post('/:id/noshow/:bookingId', verifyAuth, async (req, res) => {
     // Only the trip's driver can mark a no-show (security audit 2026-12-30).
     const { data: own } = await supabase.from('trips').select('driver_id').eq('id', req.params.id).single();
     if (!own || own.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
-    const { error } = await supabase
+    // Not before departure, and only for a booking that is still on (security audit 2026-12-30).
+    const { data: dep } = await supabase.from('trips').select('departure_at').eq('id', req.params.id).single();
+    if (dep && new Date(dep.departure_at).getTime() > Date.now()) {
+      return res.status(409).json({ error: 'A no-show can only be marked after departure time', code: 'TOO_EARLY' });
+    }
+    const { data: marked, error } = await supabase
       .from('bookings')
       .update({ status: 'no_show', is_no_show: true })
       .eq('id', req.params.bookingId)
-      .eq('trip_id', req.params.id);
+      .eq('trip_id', req.params.id)
+      .in('status', ['confirmed', 'active'])
+      .select('id');
     if (error) throw error;
+    if (!marked?.length) return res.status(409).json({ error: 'This booking is not confirmed' });
     // Notify all active passengers anonymously
     const activePax = (trip?.bookings || []).filter(b => b.status === 'confirmed' || b.status === 'active');
     await Promise.all(activePax.map(b =>
@@ -1267,7 +1290,7 @@ router.delete('/:id/break-stops/:stopId', verifyAuth, async (req, res) => {
   const { data: trip } = await supabase.from('trips').select('driver_id').eq('id', req.params.id).single();
   if (!trip) return res.status(404).json({ error: 'Trip not found' });
   if (trip.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
-  await supabase.from('break_stops').delete().eq('id', req.params.stopId);
+  await supabase.from('break_stops').delete().eq('id', req.params.stopId).eq('trip_id', req.params.id);
   res.json({ success: true });
 });
 
@@ -1277,6 +1300,12 @@ module.exports = router;
 router.post('/:id/suggestions', verifyAuth, async (req, res) => {
   const { booking_id, tags, message } = req.body;
   if (!message && (!tags || tags.length === 0)) return res.status(400).json({ error: 'tags or message required' });
+  const who = await roleOn(req.params.id, booking_id || null, req.userId);
+  if (!who.isDriver && !who.isPassenger) {
+    const { count } = await supabase.from('bookings').select('id', { count: 'exact', head: true })
+      .eq('trip_id', req.params.id).eq('passenger_id', req.userId);
+    if (!count) return res.status(403).json({ error: 'Not your trip' });
+  }
   const { data, error } = await supabase.from('trip_suggestions').insert({
     trip_id:    req.params.id,
     booking_id: booking_id || null,

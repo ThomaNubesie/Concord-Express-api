@@ -12,8 +12,9 @@ const { extendOneYear } = require('../lib/driverSubscription');
 const TOKEN = process.env.INTERAC_INBOUND_TOKEN || '';
 
 router.post('/inbound', async (req, res) => {
-  const key = req.query.key || (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
-  if (!TOKEN || key !== TOKEN) return res.status(401).json({ error: 'unauthorized' });
+  const key = String(req.headers['x-interac-key'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim() || req.query.key || '');
+  const a = Buffer.from(key), b = Buffer.from(TOKEN);
+  if (!TOKEN || a.length !== b.length || !require('crypto').timingSafeEqual(a, b)) return res.status(401).json({ error: 'unauthorized' });
   try {
     const b = req.body || {};
     const text = typeof b.text === 'string' ? b.text.slice(0, 4000) : null;
@@ -22,6 +23,11 @@ router.post('/inbound', async (req, res) => {
     reference = reference ? String(reference).toUpperCase().replace(/^CX\s?/, 'CX-').replace('CX--', 'CX-') : null;
     const amount_cents = b.amount_cents != null ? Math.round(Number(b.amount_cents))
       : (b.amount != null ? Math.round(Number(String(b.amount).replace(',', '.')) * 100) : null);
+    // No amount → never auto-match (security audit 2026-12-30: any forwarded mail with a CX- reference marked a booking paid)
+    if (!(amount_cents > 0)) {
+      await supabase.from('interac_inbound').insert({ amount_cents: null, reference, sender_name: b.sender_name || null, sender_email: b.sender_email || null, raw_text: text, matched: false, note: 'no amount — review by hand' });
+      return res.json({ matched: false, reason: 'no_amount', reference });
+    }
 
     const { data: log } = await supabase.from('interac_inbound').insert({
       amount_cents, reference, raw_text: text,
