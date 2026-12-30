@@ -88,6 +88,7 @@ const loadRoute = (path, file) => {
 loadRoute('/api/auth',          './routes/auth');
 loadRoute('/api/users',         './routes/users');
 loadRoute('/api/trips',         './routes/trips');
+loadRoute('/api/routes',        './routes/routes');
 loadRoute('/api/bookings',      './routes/bookings');
 loadRoute('/api/interac',       './routes/interac');
 app.use('/api/events', rateLimit({ windowMs: 60000, max: 60, message: { error: 'Too many requests' } }));

@@ -1,3 +1,4 @@
+const { cityById } = require('../lib/routePricing');
 const express  = require('express');
 const router   = express.Router();
 const supabase = require('../lib/supabase');
@@ -280,8 +281,8 @@ router.get('/traffic-conditions', verifyAuth, async (req, res) => {
       fredericton:  { lat: 45.9636,  lng: -66.6431 },
     };
 
-    const from = CITY_COORDS[from_city.toLowerCase()];
-    const to   = CITY_COORDS[to_city.toLowerCase()];
+    const from = CITY_COORDS[from_city.toLowerCase()] || cityById(from_city);
+    const to   = CITY_COORDS[to_city.toLowerCase()]   || cityById(to_city);
     if (!from || !to) return res.status(400).json({ error: 'Unknown city' });
 
     const MAPBOX_TOKEN = process.env.MAPBOX_TOKEN;
@@ -515,7 +516,7 @@ router.get('/nearby-places', verifyAuth, async (req, res) => {
       yamoussoukro: { lat: 6.8276,   lng: -5.2893  },
     };
 
-    const coords = CITY_COORDS[city.toLowerCase()];
+    const coords = CITY_COORDS[city.toLowerCase()] || cityById(city);
     if (!coords) return res.status(400).json({ error: 'Unknown city' });
 
     const GOOGLE_KEY = process.env.GOOGLE_PLACES_KEY;

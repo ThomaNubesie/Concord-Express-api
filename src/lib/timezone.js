@@ -54,7 +54,7 @@ const CITY_TIMEZONES = {
 
 function getTimezone(country, city) {
   if (city) {
-    const cityTz = CITY_TIMEZONES[city.toLowerCase().trim()];
+    const cityTz = CITY_TIMEZONES[city.toLowerCase().trim()] || require('../lib/routePricing').cityById(city.trim())?.tz;
     if (cityTz) return cityTz;
   }
   if (country) {
