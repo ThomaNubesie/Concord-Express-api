@@ -36,6 +36,7 @@ async function sendNotification({
   isUrgent    = false,
   actionUrl   = null,
   relatedId   = null,
+  kind        = null,   // 'reminder' → honours the Trip reminders switch
 }) {
   try {
     // 1. Save to notifications table
@@ -62,9 +63,16 @@ async function sendNotification({
     // 2. Get user's push tokens
     const { data: user } = await supabase
       .from('users')
-      .select('fcm_token, push_token')
+      .select('fcm_token, push_token, notification_prefs')
       .eq('id', userId)
       .single();
+
+    // Settings switches (audit 2026-12-30): the notification always lands in the in-app list; the phone push is
+    // skipped when the user turned it off. A missing key means "on".
+    const prefs = user?.notification_prefs || {};
+    if (prefs.push === false) return notif;
+    if (category === 'payments' && prefs.payments === false) return notif;
+    if (kind === 'reminder' && prefs.reminders === false) return notif;
 
     const pushData = {
       notificationId: notif.id,
@@ -387,6 +395,7 @@ const Notif = {
   // ── Departure reminders (passenger) ──────────────────────────────────
   departureReminder24h: (passengerId, driverName, route, time) =>
     sendNotification({
+      kind:      'reminder',
       userId:    passengerId,
       category:  'trips',
       icon:      '📅',
@@ -397,6 +406,7 @@ const Notif = {
 
   departureReminder1h: (passengerId, driverName, route, stop) =>
     sendNotification({
+      kind:      'reminder',
       userId:    passengerId,
       category:  'trips',
       icon:      '⏰',
@@ -408,6 +418,7 @@ const Notif = {
 
   departureReminder30m: (passengerId, driverName, stop) =>
     sendNotification({
+      kind:      'reminder',
       userId:    passengerId,
       category:  'trips',
       icon:      '🚨',
@@ -420,6 +431,7 @@ const Notif = {
   // ── Departure reminders (driver) ───────────────────────────────────
   driverReminder24h: (driverId, route, time, seatsBooked) =>
     sendNotification({
+      kind:      'reminder',
       userId:    driverId,
       category:  'trips',
       icon:      '📅',
@@ -430,6 +442,7 @@ const Notif = {
 
   driverReminder1h: (driverId, route, seatsBooked) =>
     sendNotification({
+      kind:      'reminder',
       userId:    driverId,
       category:  'trips',
       icon:      '⏰',
@@ -441,6 +454,7 @@ const Notif = {
 
   driverReminder30m: (driverId, route) =>
     sendNotification({
+      kind:      'reminder',
       userId:    driverId,
       category:  'trips',
       icon:      '🚨',
@@ -452,6 +466,7 @@ const Notif = {
 
   driverReminder15m: (driverId, route) =>
     sendNotification({
+      kind:      'reminder',
       userId:    driverId,
       category:  'trips',
       icon:      '🟢',
@@ -521,6 +536,7 @@ const Notif = {
   // Legacy alias
   departureReminder: (passengerId, driverName, stop, time) =>
     sendNotification({
+      kind:      'reminder',
       userId:    passengerId,
       category:  'trips',
       icon:      '⏰',

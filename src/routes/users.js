@@ -14,6 +14,16 @@ router.get('/me', verifyAuth, async (req, res) => {
 router.patch('/me', verifyAuth, async (req, res) => {
   // Phone is the sign-in identity: it can't be changed here (audit 2026-12-30: no code was required).
   const allowed = ['full_name', 'email', 'avatar_url', 'fcm_token', 'role', 'city', 'language', 'country'];
+  // Settings switches: only known keys, booleans only (audit 2026-12-30)
+  if (req.body.notification_prefs && typeof req.body.notification_prefs === 'object') {
+    const KEYS = ['push', 'sms', 'email', 'reminders', 'payments', 'promotions'];
+    const np = {};
+    for (const k of KEYS) if (typeof req.body.notification_prefs[k] === 'boolean') np[k] = req.body.notification_prefs[k];
+    if (Object.keys(np).length) {
+      const { data: cur } = await supabase.from('users').select('notification_prefs').eq('id', req.userId).maybeSingle();
+      req._prefs = { ...(cur?.notification_prefs || {}), ...np };
+    }
+  }
   const updates = {};
   for (const field of allowed) {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
@@ -33,6 +43,7 @@ router.patch('/me', verifyAuth, async (req, res) => {
       }
     }
   }
+  if (req._prefs) updates.notification_prefs = req._prefs;
   if (Object.keys(updates).length === 0) {
     const { data: me } = await supabase.from('users').select('*').eq('id', req.userId).maybeSingle();
     return me ? res.json({ user: me }) : res.status(404).json({ error: 'User not found' });

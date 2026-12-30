@@ -937,9 +937,9 @@ router.post('/:id/noshow/:bookingId', verifyAuth, async (req, res) => {
       const twilioClient = process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN
         ? require('twilio')(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN) : null;
       if (twilioClient && activePax.length) {
-        const { data: passengers } = await supabase.from('users').select('phone').in('id', activePax.map(b => b.passenger_id));
+        const { data: passengers } = await supabase.from('users').select('phone, notification_prefs').in('id', activePax.map(b => b.passenger_id));
         await Promise.all((passengers || []).map(async p => {
-          if (!p.phone) return;
+          if (!p.phone || p.notification_prefs?.sms === false) return;
           await twilioClient.messages.create({
             from: process.env.TWILIO_PHONE_NUMBER,
             to:   p.phone,
@@ -1117,15 +1117,16 @@ router.post('/:id/running-late', verifyAuth, async (req, res) => {
       if (twilioClient) {
         const passengerIds = bookings.map((b) => b.passenger_id);
         const { data: passengers } = await supabase
-          .from('users').select('phone, full_name').in('id', passengerIds);
+          .from('users').select('phone, full_name, notification_prefs').in('id', passengerIds);
         if (passengers) {
           await Promise.all(passengers.map(async (p) => {
-            if (!p.phone) return;
+            if (!p.phone || p.notification_prefs?.sms === false) return;
             try {
               await twilioClient.messages.create({
                 from: process.env.TWILIO_PHONE_NUMBER,
                 to:   p.phone,
-                body: `ConcordXpress: ${driverName} is running late (+${delayMins} min). Reason: ${reason}. New departure: ${newDepFmt}. Sorry for the inconvenience.`,
+                // No driver free text in an SMS from our number (security audit 2026-12-30: phishing risk); the reason is in the app.
+                body: `ConcordXpress: ${driverName} is running late (+${delayMins} min). New departure: ${newDepFmt}. Details in the app. · ${driverName} est en retard (+${delayMins} min). Nouveau départ : ${newDepFmt}.`,
               });
             } catch (smsErr) {
               console.error('[running-late SMS]', smsErr.message);
