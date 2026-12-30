@@ -10,7 +10,7 @@ const ALLOWED = new Set([
   'auth_open', 'auth_code_sent', 'auth_verified', 'auth_signup_done', 'auth_error', 'auth_not_me',
   'dc_open', 'dc_step_open', 'dc_step_done', 'dc_later', 'dc_start_driving',
   'search_done', 'booking_started', 'booking_paid', 'booking_failed',
-  'trip_started', 'trip_arrived', 'nav_reroute', 'trip_share_link', 'trip_tracking_mode', 'mode_switch',
+  'trip_started', 'trip_arrived', 'nav_reroute', 'trip_share_link', 'trip_tracking_mode', 'mode_switch', 'chat_open', 'chat_quick_reply',
 ]);
 const BAD_KEY = /phone|email|name|address|token|code|otp|card|lat|lng/i;
 const BAD_VAL = /@|\+?\d[\d\s().-]{7,}/;
