@@ -15,6 +15,9 @@ const verifyAuth = (req, res, next) => {
     const decoded = jwt.verify(token, JWT_SECRET);
 
     req.userId = decoded.userId || decoded.id || decoded.sub;
+    // A sign-up token (purpose: 'signup') only proves a code was entered; it is
+    // not a login. Same for any token that names no user.
+    if (decoded.purpose || !req.userId) return res.status(401).json({ error: 'Invalid or expired token' });
     req.user   = decoded;
     next();
   } catch (err) {

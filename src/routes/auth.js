@@ -59,9 +59,17 @@ function makeTokens(userId) {
 }
 
 // Check for duplicate phone BEFORE sending OTP
+// ── One-door sign-in (app 1.1+): mode 'auto' ───────────────────────────────
+// The same screen signs people in and up. A code for an unknown phone/email
+// returns a short-lived signup_token; /complete-signup creates the account once
+// the person has entered their name. No nameless accounts are ever created.
+const SIGNUP_TTL = '30m';
+const makeSignupToken = (claim) => jwt.sign({ purpose: 'signup', ...claim }, JWT_SECRET, { expiresIn: SIGNUP_TTL });
+const { cleanName } = require('../lib/names');
+
 router.post('/send-otp', async (req, res) => {
   try {
-    const { phone, isNewUser } = req.body;
+    const { phone, isNewUser, mode } = req.body;
     if (!phone) return res.status(400).json({ error: 'Phone number is required' });
     // Normalize to E.164. Handle a leading country-code "1" (e.g. "15145551234")
     // so it doesn't become "+115145551234" and fail account lookup.
@@ -76,7 +84,9 @@ router.post('/send-otp', async (req, res) => {
 
     const { data: existing } = await supabase
       .from('users').select('id').eq('phone', e164).single();
-    if (isNewUser) {
+    if (mode === 'auto') {
+      // One-door flow: send to any valid number; verify decides sign-in vs sign-up.
+    } else if (isNewUser) {
       // Sign-up: phone must NOT already be registered.
       if (existing) {
         return res.status(409).json({
@@ -124,7 +134,7 @@ router.post('/send-otp', async (req, res) => {
 
 router.post('/verify-otp', async (req, res) => {
   try {
-    const { phone, otp, fullName, email, isNewUser } = req.body;
+    const { phone, otp, fullName, email, isNewUser, mode } = req.body;
     if (!phone || !otp) return res.status(400).json({ error: 'Phone and OTP are required' });
     // Use phone as-is if already in E.164 format, otherwise normalize
     // Normalize to E.164. Handle a leading country-code "1" (e.g. "15145551234")
@@ -149,7 +159,7 @@ router.post('/verify-otp', async (req, res) => {
       await deleteOTP(e164);
     }
 
-    const safeName  = ((fullName || 'Concord User').replace(/[^\x00-\x7F]/g, '').trim()) || 'Concord User';
+    const safeName  = cleanName(fullName) || 'Concord User';
     const safeEmail = email ? email.toLowerCase().trim() : null;
 
     // Check existing user by phone
@@ -184,6 +194,10 @@ router.post('/verify-otp', async (req, res) => {
       // No account for this phone. Only create one during an explicit sign-up
       // (or the App Review demo login) — a normal sign-in for an unregistered
       // number must NOT auto-create an account.
+      if (mode === 'auto' && !isDemo) {
+        // Code is right, but nobody has this number yet → ask for a name first.
+        return res.json({ success: true, needs_profile: true, signup_token: makeSignupToken({ phone: e164 }) });
+      }
       if (!isNewUser && !isDemo) {
         return res.status(404).json({
           error: 'No account found. Please sign up first.',
@@ -257,7 +271,7 @@ router.post('/send-email-otp', async (req, res) => {
 
 router.post('/verify-email-otp', async (req, res) => {
   try {
-    const { email, otp, fullName, country, language } = req.body;
+    const { email, otp, fullName, country, language, mode } = req.body;
     if (!email || !otp) return res.status(400).json({ error: 'Email and OTP are required' });
     const e = email.toLowerCase().trim();
     // App Review demo email login: configured demo email + DEMO_OTP, prod-safe.
@@ -270,8 +284,11 @@ router.post('/verify-email-otp', async (req, res) => {
       if (stored.otp !== otp) { await supabase.from('otp_store').update({ attempts: stored.attempts + 1 }).eq('key', e); return res.status(400).json({ error: 'Invalid code.' }); }
       await deleteOTP(e);
     }
-    const safeName = ((fullName || 'Concord User').replace(/[^\x00-\x7F]/g, '').trim()) || 'Concord User';
+    const safeName = cleanName(fullName) || 'Concord User';
     let { data: user } = await supabase.from('users').select('*').eq('email', e).single();
+    if (!user && mode === 'auto' && !isDemo) {
+      return res.json({ success: true, needs_profile: true, signup_token: makeSignupToken({ email: e }) });
+    }
     if (!user) {
       const { count } = await supabase.from('users').select('*', { count: 'exact', head: true });
       const { data: newUser, error: insertError } = await supabase
@@ -285,6 +302,55 @@ router.post('/verify-email-otp', async (req, res) => {
     return res.json({ success: true, access_token: accessToken, refresh_token: refreshToken, user });
   } catch (err) {
     res.status(500).json({ error: 'Verification failed: ' + err.message });
+  }
+});
+
+// Finish a one-door sign-up: signup_token (from verify-otp / verify-email-otp in
+// mode 'auto') + the person's name. Optional email (phone sign-ups), language, country.
+router.post('/complete-signup', async (req, res) => {
+  try {
+    const { signup_token, fullName, email, language, country } = req.body || {};
+    let claim;
+    try { claim = jwt.verify(signup_token || '', JWT_SECRET); } catch { claim = null; }
+    if (!claim || claim.purpose !== 'signup' || (!claim.phone && !claim.email)) {
+      return res.status(401).json({ error: 'Your code has expired. Please start again.', code: 'SIGNUP_EXPIRED' });
+    }
+    const name = cleanName(fullName);
+    if (name.length < 2) return res.status(400).json({ error: 'Please enter your name.', code: 'NAME_REQUIRED' });
+    const lang = typeof language === 'string' ? language.slice(0, 5) : null;
+    const ctry = typeof country === 'string' ? country.slice(0, 2).toUpperCase() : null;
+
+    const phone = claim.phone || `email:${claim.email}`;
+    let safeEmail = claim.email || (email ? String(email).toLowerCase().trim() : null);
+    if (safeEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.', code: 'EMAIL_INVALID' });
+    }
+
+    // Someone finished first with the same phone/email (double tap, two phones): sign in.
+    const { data: already } = claim.phone
+      ? await supabase.from('users').select('*').eq('phone', phone).maybeSingle()
+      : await supabase.from('users').select('*').eq('email', safeEmail).maybeSingle();
+    if (already) {
+      const { accessToken, refreshToken } = makeTokens(already.id);
+      return res.json({ success: true, access_token: accessToken, refresh_token: refreshToken, user: already });
+    }
+    if (claim.phone && safeEmail) {
+      const { data: taken } = await supabase.from('users').select('id').eq('email', safeEmail).maybeSingle();
+      if (taken) return res.status(409).json({ error: 'This email is already linked to another account. Use a different email or leave it blank.', code: 'EMAIL_EXISTS' });
+    }
+
+    const { count } = await supabase.from('users').select('*', { count: 'exact', head: true });
+    const { data: user, error: insertError } = await supabase.from('users').insert({
+      id: uuidv4(), phone, email: safeEmail, full_name: name,
+      ...(lang ? { language: lang } : {}), ...(ctry ? { country: ctry } : {}),
+      is_founding_member: (count ?? 0) < 100,
+    }).select().single();
+    if (insertError) throw insertError;
+    const { accessToken, refreshToken } = makeTokens(user.id);
+    res.json({ success: true, access_token: accessToken, refresh_token: refreshToken, user, is_new: true });
+  } catch (err) {
+    console.error('[Auth] complete-signup error:', err);
+    res.status(500).json({ error: 'Could not create your account. Please try again.' });
   }
 });
 
