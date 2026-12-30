@@ -92,7 +92,9 @@ function mount(router, translateMessage) {
       res.status(201).json({ message });
       const me = r.people.find(p => p.id === req.userId);
       const route = `${r.trip.from_city || ''} → ${r.trip.to_city || ''}`.trim();
-      fanOut(r, message, req.userId, content, `${me?.full_name?.split(' ')[0] || 'Someone'} · ${route}`, replyTo?.sender_id);
+      const isLoc = content.startsWith('{') && /"type"\s*:\s*"location"/.test(content);   // shared location: don't translate the JSON
+      fanOut(r, message, req.userId, isLoc ? '' : content,
+        `${me?.full_name?.split(' ')[0] || 'Someone'} ${isLoc ? 'shared a location' : '· ' + route}`, replyTo?.sender_id);
     } catch (err) {
       console.error('[chat trip POST]', err.message);
       res.status(500).json({ error: 'Failed to send message' });
