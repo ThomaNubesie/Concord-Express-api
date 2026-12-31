@@ -5,6 +5,11 @@ const fs = require('fs');
 const { PDFDocument, rgb, StandardFonts } = require('pdf-lib');
 const supabase = require('../lib/supabase');
 
+// Must match bookings.js (driver transfer = fare * 0.9) and the app (DRIVER_SHARE)
+const PLATFORM_COMMISSION = 0.10;
+// Driver's share of a package price, as shown in the app (trip-details, driver home)
+const PACKAGE_DRIVER_SHARE = 0.75;
+
 const TEMPLATES_DIR = path.join(__dirname, '../../assets/tax-templates');
 
 const TAX_RATES = {
@@ -78,16 +83,18 @@ router.get('/:country/:docType/:year', async (req, res) => {
     let totalTrips = 0;
     let tripEarnings = 0;
     let totalPassengers = 0;
+    let tripIds = [];
     if (userId) {
       const { data: trips } = await supabase
         .from('trips')
-        .select('price_per_seat, seats_booked, seats_total')
+        .select('id, price_per_seat, seats_booked, seats_total')
         .eq('driver_id', userId)
         .eq('status', 'completed')
         .gte('departure_at', startDate)
         .lte('departure_at', endDate);
       if (trips) {
         totalTrips = trips.length;
+        tripIds = trips.map(t => t.id);
         tripEarnings = trips.reduce((sum, t) =>
           sum + (parseFloat(t.price_per_seat) || 0) * (t.seats_booked || 0), 0);
         totalPassengers = trips.reduce((sum, t) => sum + (t.seats_booked || 0), 0);
@@ -97,22 +104,23 @@ router.get('/:country/:docType/:year', async (req, res) => {
     // Fetch packages
     let totalPackages = 0;
     let packageEarnings = 0;
-    if (userId) {
+    // Only packages delivered on this driver's completed trips in the year
+    if (tripIds.length) {
       const { data: packages } = await supabase
         .from('packages')
-        .select('price, status')
-        .gte('created_at', startDate)
-        .lte('created_at', endDate);
-      // Filter to packages on this driver's trips
+        .select('price')
+        .in('trip_id', tripIds)
+        .eq('status', 'delivered');
       if (packages) {
         totalPackages = packages.length;
         packageEarnings = packages.reduce((sum, p) =>
-          sum + (parseFloat(p.price) || 0) * 0.75, 0); // driver gets 75%
+          sum + (parseFloat(p.price) || 0) * PACKAGE_DRIVER_SHARE, 0);
       }
     }
 
     const totalEarnings = tripEarnings + packageEarnings;
-    const commission = totalEarnings * 0.02; // 2% platform commission
+    // Commission applies to seat fares; package earnings are already the driver's share
+    const commission = tripEarnings * PLATFORM_COMMISSION;
     const netEarnings = totalEarnings - commission;
     const tax = TAX_RATES[country] || TAX_RATES.CA;
     const taxOnPackages = packageEarnings * tax.rate;
@@ -217,7 +225,7 @@ router.get('/:country/:docType/:year', async (req, res) => {
       drawText('Gross Earnings', 50, y, { bold: true });
       drawText(`$${totalEarnings.toFixed(2)}`, 450, y, { bold: true });
       y -= 18;
-      drawText('Platform Commission (2%)', 50, y);
+      drawText(`Platform Commission (${Math.round(PLATFORM_COMMISSION * 100)}% of fares)`, 50, y);
       drawText(`-$${commission.toFixed(2)}`, 450, y, { color: rgb(0.8, 0.2, 0.2) });
       y -= 18;
       drawText('Net Earnings', 50, y, { size: 13, bold: true, color: rgb(0.06, 0.24, 0.18) });
