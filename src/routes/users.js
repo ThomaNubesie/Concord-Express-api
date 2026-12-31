@@ -55,8 +55,9 @@ router.patch('/me', verifyAuth, async (req, res) => {
 });
 
 // PATCH /api/users/me/driver-profile — update driver profile settings
+const { carChanged, CAR_PHOTO_RESET } = require('../lib/carPhoto');
 router.patch('/me/driver-profile', verifyAuth, async (req, res) => {
-  const allowed = ['default_cash_only', 'vehicle_make', 'vehicle_model', 'vehicle_year', 'vehicle_color', 'vehicle_plate', 'vehicle_province', 'vehicle_seats', 'vehicle_image_url', 'interac_contact',
+  const allowed = ['default_cash_only', 'vehicle_make', 'vehicle_model', 'vehicle_year', 'vehicle_color', 'vehicle_plate', 'vehicle_province', 'vehicle_seats', 'interac_contact', // vehicle_image_url: set only by an approved car photo
     // payout settings (audit 2026-12-30: the payout screen could never save these)
     'payout_method', 'interac_email', 'flutterwave_phone', 'auto_payout_enabled', 'auto_payout_day'];
   const updates = {};
@@ -66,6 +67,8 @@ router.patch('/me/driver-profile', verifyAuth, async (req, res) => {
   if (updates.vehicle_year != null && updates.vehicle_year !== '' && Number(updates.vehicle_year) < 2015) {
     return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
   }
+  const { data: cur } = await supabase.from('driver_profiles').select('vehicle_make, vehicle_model, vehicle_plate').eq('user_id', req.userId).maybeSingle();
+  if (carChanged(cur, updates)) Object.assign(updates, CAR_PHOTO_RESET);
   const { data, error } = await supabase
     .from('driver_profiles')
     .upsert({ user_id: req.userId, ...updates }, { onConflict: 'user_id' })

@@ -6,6 +6,7 @@ const supabase = require('../lib/supabase');
 const { verifyAuth } = require('../middleware/auth');
 const { sendPushNotification } = require('../lib/push');
 const { DOCS, DOC_LABEL, complianceOf } = require('../lib/driverCompliance');
+const { publishCarPhoto } = require('../lib/carPhoto');
 
 const api = express.Router();
 
@@ -66,7 +67,16 @@ api.post('/:userId/:doc', verifyAuth, requireAdmin, express.json(), async (req, 
   if (action === 'reject' && !String(note || '').trim()) return res.status(400).json({ error: 'Say why it is rejected' });
   if (expires_at && !/^\d{4}-\d{2}-\d{2}$/.test(expires_at)) return res.status(400).json({ error: 'Expiry must be YYYY-MM-DD' });
   const approved = action === 'approve';
+  // An approved car photo becomes the picture passengers see.
+  let carImage = {};
+  if (doc === 'car_photo' && approved) {
+    const { data: p } = await supabase.from('driver_profiles').select('car_photo_url').eq('user_id', userId).maybeSingle();
+    const url = p?.car_photo_url ? await publishCarPhoto(userId, p.car_photo_url) : null;
+    if (!url) return res.status(500).json({ error: 'Could not publish the car photo — try again' });
+    carImage = { vehicle_image_url: url };
+  }
   const { error } = await supabase.from('driver_profiles').update({
+    ...carImage,
     [`${doc}_status`]: approved ? 'approved' : 'rejected',
     [`${doc}_note`]: approved ? null : String(note).trim().slice(0, 500),
     [`${doc}_expires_at`]: approved ? (expires_at || null) : null,

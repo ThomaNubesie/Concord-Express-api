@@ -393,7 +393,7 @@ router.post('/', verifyAuth, async (req, res) => {
             // Per-trip vehicle snapshot — the car the driver chose for THIS trip.
             // Falls back to the driver's profile vehicle when omitted.
             vehicle_make, vehicle_model, vehicle_year, vehicle_color,
-            vehicle_plate, vehicle_province, vehicle_seats, vehicle_image_url } = req.body;
+            vehicle_plate, vehicle_province, vehicle_seats } = req.body;
 
     if (!from_city || !to_city || !departure_at || !seats_total || !price_per_seat) {
       return res.status(400).json({ error: 'Missing required trip fields' });
@@ -414,11 +414,15 @@ router.post('/', verifyAuth, async (req, res) => {
     if (vehicle_year != null && vehicle_year !== '' && Number(vehicle_year) < MIN_VEHICLE_YEAR) {
       return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
     }
+    let profileCarImage = null; // the driver's approved car photo
     {
       const [{ data: dp }, { data: du }] = await Promise.all([
         supabase.from('driver_profiles').select('*').eq('user_id', req.userId).maybeSingle(),
         supabase.from('users').select('identity_verified').eq('id', req.userId).maybeSingle(),
       ]);
+      // Only the approved photo is shown, and only for the car on the driver's profile (same plate or no plate given).
+      const samePlate = !vehicle_plate || String(vehicle_plate).replace(/\s/g, '').toLowerCase() === String(dp?.vehicle_plate || '').replace(/\s/g, '').toLowerCase();
+      if (dp?.car_photo_status === 'approved' && samePlate) profileCarImage = dp.vehicle_image_url || null;
       if (await isEnforced(dp)) {
         const c = complianceOf(dp, du);
         if (!c.ok) return res.status(403).json({ code: 'DRIVER_DOCS_REQUIRED', missing: c.missing,
@@ -474,7 +478,7 @@ router.post('/', verifyAuth, async (req, res) => {
       vehicle_plate:     vehicle_plate     ?? null,
       vehicle_province:  vehicle_province  ?? null,
       vehicle_seats:     vehicle_seats     ?? null,
-      vehicle_image_url: vehicle_image_url ?? null,
+      vehicle_image_url: profileCarImage, // never the app's stock picture
     }).select().single();
     if (tripError) throw tripError;
 
@@ -528,7 +532,7 @@ router.patch('/:id', verifyAuth, async (req, res) => {
          'pref_no_drinks','pref_shoes_on','pref_quiet_ride','pref_brief_calls',
          'pref_temperature','pref_extra_stops','pref_children','pref_wait_mins','pref_luggage',
          'vehicle_make','vehicle_model','vehicle_year','vehicle_color',
-         'vehicle_plate','vehicle_province','vehicle_seats','vehicle_image_url']
+         'vehicle_plate','vehicle_province','vehicle_seats']
       : ['notes','pref_ac','pref_music','pref_pets','pref_smoking','pref_no_eating',
          'pref_no_drinks','pref_shoes_on','pref_quiet_ride','pref_brief_calls',
          'pref_temperature','pref_extra_stops','pref_children','pref_wait_mins','pref_luggage'];

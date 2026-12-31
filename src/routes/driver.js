@@ -12,6 +12,7 @@ router.post('/verify', verifyAuth, (req, res) => {
 // ── Driver documents (real files, private bucket driver-docs) ─────────────────
 const multer = require('multer');
 const { DOCS, DOC_LABEL, MIN_VEHICLE_YEAR, complianceOf, isEnforced } = require('../lib/driverCompliance');
+const { carChanged, CAR_PHOTO_RESET } = require('../lib/carPhoto');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp', 'application/pdf': 'pdf' };
 
@@ -39,6 +40,7 @@ router.post('/documents/:doc', verifyAuth, (req, res, next) => upload.single('fi
   if (!DOCS.includes(doc)) return res.status(400).json({ error: 'Unknown document' });
   const f = req.file;
   if (!f || !EXT[f.mimetype]) return res.status(400).json({ error: 'Send a photo (JPG, PNG, HEIC) or a PDF · Envoyez une photo ou un PDF' });
+  if (doc === 'car_photo' && !/^image\//.test(f.mimetype)) return res.status(400).json({ error: 'Send a photo of your car (JPG, PNG, HEIC) · Envoyez une photo de votre véhicule (JPG, PNG, HEIC)' });
   const path = `${req.userId}/${doc}-${Date.now()}.${EXT[f.mimetype]}`;
   const { error: upErr } = await supabase.storage.from('driver-docs').upload(path, f.buffer, { contentType: f.mimetype, upsert: false });
   if (upErr) { console.error('[docs] upload', upErr.message); return res.status(500).json({ error: 'Upload failed' }); }
@@ -55,15 +57,18 @@ router.post('/documents/:doc', verifyAuth, (req, res, next) => upload.single('fi
 router.post('/vehicle', verifyAuth, async (req, res) => {
   const {
     vehicle_make, vehicle_model, vehicle_year, vehicle_color,
-    vehicle_plate, vehicle_province, vehicle_seats, vehicle_image_url,
-  } = req.body;
+    vehicle_plate, vehicle_province, vehicle_seats,
+  } = req.body; // vehicle_image_url from the app is ignored: passengers see the driver's approved car photo
+
   if (vehicle_year != null && vehicle_year !== '' && Number(vehicle_year) < 2015) {
     return res.status(400).json({ code: 'VEHICLE_TOO_OLD', error: 'Vehicles must be 2015 or newer · Le véhicule doit être de 2015 ou plus récent' });
   }
+  const { data: cur } = await supabase.from('driver_profiles').select('vehicle_make, vehicle_model, vehicle_plate').eq('user_id', req.userId).maybeSingle();
   const { error } = await supabase.from('driver_profiles').upsert({
     user_id: req.userId,
     vehicle_make, vehicle_model, vehicle_year, vehicle_color,
-    vehicle_plate, vehicle_province, vehicle_seats, vehicle_image_url,
+    vehicle_plate, vehicle_province, vehicle_seats,
+    ...(carChanged(cur, req.body) ? CAR_PHOTO_RESET : {}),
   }, { onConflict: 'user_id' });
   if (error) return res.status(500).json({ error: 'Failed to save vehicle info' });
   res.json({ success: true });

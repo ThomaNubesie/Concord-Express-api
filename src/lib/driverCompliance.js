@@ -1,13 +1,15 @@
 // What a driver must have before posting trips (Thomas, 2026-12-30):
 // face scan (Stripe Identity with live selfie), vehicle 2015 or newer, and these documents approved and unexpired:
-// driver's licence, vehicle registration, insurance, safety certificate, vulnerable sector check.
+// driver's licence, vehicle registration, insurance, safety certificate, vulnerable sector check,
+// and a real photo of the car (2026-12-31: stock pictures no longer accepted; the approved photo is what passengers see).
 // New drivers (profile created after driver_docs_required_since) must comply before their first trip;
 // existing drivers from driver_docs_deadline (app_config; empty = not enforced yet).
 const supabase = require('./supabase');
 
 const MIN_VEHICLE_YEAR = 2015;
-const DOCS = ['licence', 'registration', 'insurance', 'safety', 'vsc'];
+const DOCS = ['car_photo', 'licence', 'registration', 'insurance', 'safety', 'vsc'];
 const DOC_LABEL = {
+  car_photo:    ['Photo of your car', 'Photo de votre véhicule'],
   licence:      ["Driver's licence", 'Permis de conduire'],
   registration: ['Vehicle registration', 'Immatriculation du véhicule'],
   insurance:    ['Insurance', 'Assurance'],
