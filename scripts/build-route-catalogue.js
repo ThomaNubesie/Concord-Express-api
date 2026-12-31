@@ -104,13 +104,27 @@ async function phase1() {
 }
 
 async function phase2() {
-  const keys = Object.keys(ROUTE_PRICES).map(k => k.split('-'));
-  const byId = new Map(CITIES.map(c => [c.id, c]));
+  // Keys are "<from>-<to>" and city ids can contain hyphens (trois-rivieres), so match against known ids
+  const ids = new Set(CITIES.map(c => c.id));
+  const seen = new Set(), keys = [];
+  for (const k of Object.keys(ROUTE_PRICES)) {
+    const parts = k.split('-');
+    for (let i = 1; i < parts.length; i++) {
+      const a = parts.slice(0, i).join('-'), b = parts.slice(i).join('-');
+      if (!ids.has(a) || !ids.has(b)) continue;
+      const pk = [a, b].sort().join('|');
+      if (!seen.has(pk)) { seen.add(pk); keys.push([a, b]); }
+      break;
+    }
+  }
+  console.log(`phase 2: ${keys.length} priced pairs`);
   const towns = new Map();
   let sampled = 0;
   for (const [x, y] of keys) {
-    const [f, t] = [x, y].sort();
-    const { data: rows } = await supabase.from('route_catalogue').select('alt,polyline6').eq('from_id', f).eq('to_id', t);
+    // Phase 1 stores each pair once, in CITIES order: look it up both ways
+    const { data: rows } = await supabase.from('route_catalogue').select('from_id,to_id,alt,polyline6')
+      .or(`and(from_id.eq.${x},to_id.eq.${y}),and(from_id.eq.${y},to_id.eq.${x})`);
+    const [f, t] = [x, y];
     for (const row of rows || []) {
       const pts = decode(row.polyline6 || '');
       let acc = 0, last = pts[0];
