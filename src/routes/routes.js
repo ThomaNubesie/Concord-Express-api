@@ -158,7 +158,7 @@ router.get('/place/:id', async (req, res) => {
 
 // ── Driver tools (Google Places, 2027-01-01). Signed-in users only: every call is billed by Google. ──
 const PLACE_FIELDS = 'places.id,places.displayName,places.shortFormattedAddress,places.formattedAddress,places.primaryTypeDisplayName,'
-  + 'places.rating,places.userRatingCount,places.location,places.photos,places.parkingOptions,places.restroom,places.evChargeOptions';
+  + 'places.rating,places.userRatingCount,places.location,places.photos,places.parkingOptions,places.restroom,places.evChargeOptions,places.fuelOptions';
 const shortCache = new Map();
 const cached = (k) => { const h = shortCache.get(k); return h && Date.now() - h.at < NEARBY_TTL ? h.v : null; };
 const remember = (k, v) => { if (shortCache.size > 2000) shortCache.clear(); shortCache.set(k, { at: Date.now(), v }); };
@@ -178,10 +178,21 @@ function shape(p, from) {
     connectors: p.evChargeOptions.connectorCount || null,
     max_kw: Math.max(0, ...(p.evChargeOptions.connectorAggregation || []).map(c => c.maxChargeRateKw || 0)) || null,
   } : null;
+  // 2027-01-02: fuel prices per litre from Google (fuelOptions), where the station reports them
+  const fp = {};
+  for (const f of p.fuelOptions?.fuelPrices || []) {
+    const v = Number(f.price?.units || 0) + Number(f.price?.nanos || 0) / 1e9;
+    if (v > 0 && f.price?.currencyCode === 'CAD') fp[f.type] = { v: Math.round(v * 1000) / 1000, at: f.updateTime || null };
+  }
+  const pick = (t) => fp[t]?.v ?? null;
+  const fuel = Object.keys(fp).length ? {
+    regular: pick('REGULAR_UNLEADED'), premium: pick('PREMIUM'), diesel: pick('DIESEL'),
+    updated_at: Object.values(fp).map(x => x.at).filter(Boolean).sort().pop() || null,
+  } : null;
   const lat = p.location?.latitude, lng = p.location?.longitude;
   return { id: p.id, name: p.displayName?.text, address: p.shortFormattedAddress || p.formattedAddress || null,
     type: p.primaryTypeDisplayName?.text || null, rating: p.rating || null, ratings: p.userRatingCount || 0,
-    lat, lng, parking, restroom: p.restroom === true, ev,
+    lat, lng, parking, restroom: p.restroom === true, ev, fuel,
     distance_m: from && lat != null ? metres(from, { lat, lng }) : null };
 }
 const langOf = (q) => (String(q || '').startsWith('fr') ? 'fr' : 'en');
