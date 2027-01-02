@@ -486,8 +486,10 @@ router.post('/', verifyAuth, async (req, res) => {
       await supabase.from('pickup_stops').insert(
         pickup_stops.map((s, i) => ({
           trip_id: trip.id, area: s.area, lat: s.lat, lng: s.lng,
-          is_custom: s.isCustom ?? false, custom_addr: s.customAddr,
+          is_custom: s.isCustom ?? s.is_custom ?? false, custom_addr: s.customAddr,
           departs_at: s.time, stop_order: i,
+          meeting_point: s.meeting_point ?? s.meetingPoint ?? null, building: s.building ?? null,
+          place_id: s.place_id ?? s.placeId ?? null,
         }))
       );
     }
@@ -496,8 +498,10 @@ router.post('/', verifyAuth, async (req, res) => {
       await supabase.from('dropoff_stops').insert(
         dropoff_stops.map((s, i) => ({
           trip_id: trip.id, area: s.area, lat: s.lat, lng: s.lng,
-          is_custom: s.isCustom ?? false, custom_addr: s.customAddr,
+          is_custom: s.isCustom ?? s.is_custom ?? false, custom_addr: s.customAddr,
           stop_order: i,
+          meeting_point: s.meeting_point ?? s.meetingPoint ?? null, building: s.building ?? null,
+          place_id: s.place_id ?? s.placeId ?? null,
         }))
       );
     }
@@ -573,6 +577,8 @@ router.patch('/:id', verifyAuth, async (req, res) => {
           lng:        s.lng || -75.6972,
           departs_at: s.time || s.departs_at || req.body.departure_at,
           stop_order: i,
+          meeting_point: s.meeting_point ?? s.meetingPoint ?? null, building: s.building ?? null,
+          place_id: s.place_id ?? s.placeId ?? null,
         }))
       );
     }
@@ -587,6 +593,8 @@ router.patch('/:id', verifyAuth, async (req, res) => {
           lat:        s.lat || 45.4215,
           lng:        s.lng || -75.6972,
           stop_order: i,
+          meeting_point: s.meeting_point ?? s.meetingPoint ?? null, building: s.building ?? null,
+          place_id: s.place_id ?? s.placeId ?? null,
         }))
       );
     }
@@ -1282,13 +1290,15 @@ router.get('/:id/break-stops', async (req, res) => {
 
 // POST /api/trips/:id/break-stops
 router.post('/:id/break-stops', verifyAuth, async (req, res) => {
-  const { location, duration_mins, notes, stop_order } = req.body;
+  const { location, duration_mins, notes, stop_order, lat, lng } = req.body;
   if (!location || !duration_mins) return res.status(400).json({ error: 'location and duration_mins required' });
   const { data: trip } = await supabase.from('trips').select('driver_id').eq('id', req.params.id).single();
   if (!trip) return res.status(404).json({ error: 'Trip not found' });
   if (trip.driver_id !== req.userId) return res.status(403).json({ error: 'Not your trip' });
   const { data, error } = await supabase.from('break_stops').insert({
     trip_id: req.params.id, location, duration_mins, notes, stop_order: stop_order || 0,
+    lat: Number.isFinite(+lat) && lat !== null && lat !== '' ? +lat : null,
+    lng: Number.isFinite(+lng) && lng !== null && lng !== '' ? +lng : null,
   }).select().single();
   if (error) return res.status(500).json({ error: 'Failed to add break stop' });
   res.status(201).json({ break_stop: data });
